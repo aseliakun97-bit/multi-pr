@@ -1,0 +1,24 @@
+[
+  {
+    "id": "akun_1",
+    "name": "Akun IG 1",
+    "proxy_type": "none",
+    "proxy_host": "",
+    "proxy_port": "",
+    "proxy_user": "",
+    "proxy_pass": "",
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "start_url": "https://pr.social/login"
+  },
+  {
+    "id": "akun_2",
+    "name": "Akun IG 2",
+    "proxy_type": "none",
+    "proxy_host": "",
+    "proxy_port": "",
+    "proxy_user": "",
+    "proxy_pass": "",
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+    "start_url": "https://pr.social/login"
+  }
+]

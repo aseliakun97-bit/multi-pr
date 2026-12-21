@@ -1,0 +1,668 @@
+mod antidetect;
+mod profile;
+mod proxy_bridge;
+
+use profile::{default_user_agent, load_profiles, save_profiles, Profile};
+use proxy_bridge::ProxyBridge;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::WindowBuilder,
+};
+use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+use windows_core::HSTRING;
+use wry::{
+    dpi::{LogicalPosition as WryPos, LogicalSize as WrySize},
+    PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder,
+    WebViewExtWindows,
+};
+
+const SIDEBAR_WIDTH: f64 = 270.0;
+const MAX_ACTIVE_WINDOWS: usize = 5;
+
+#[derive(Debug, Deserialize)]
+struct IpcMessage {
+    action: String,
+    id: Option<String>,
+    layout: Option<String>,
+    name: Option<String>,
+    proxy_type: Option<String>,
+    proxy_host: Option<String>,
+    proxy_port: Option<String>,
+    proxy_user: Option<String>,
+    proxy_pass: Option<String>,
+    ua_preset: Option<String>,
+    start_url: Option<String>,
+    url: Option<String>,
+    target: Option<String>,
+    ig_url: Option<String>,
+    x: Option<f64>,
+    y: Option<f64>,
+}
+
+#[derive(Debug)]
+enum UserEvent {
+    Ipc(IpcMessage),
+    IgPageLoaded(String),
+}
+
+#[derive(Serialize)]
+struct UiState<'a> {
+    profiles: &'a [Profile],
+    #[serde(rename = "activeIds")]
+    active_ids: Vec<String>,
+    layout: &'a str,
+    #[serde(rename = "focusedId")]
+    focused_id: Option<&'a str>,
+}
+
+struct AccountInstance {
+    context: WebContext,
+    pr_webview: WebView,
+    ig_webview: Option<WebView>,
+    active_tab: String, // "pr" | "ig"
+    pending_ig_follow: bool,
+    init_script: String,
+    user_agent: String,
+    proxy_cfg: Option<ProxyConfig>,
+    _proxy_bridge: Option<ProxyBridge>,
+}
+
+fn main() -> wry::Result<()> {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
+
+    let window = WindowBuilder::new()
+        .with_title("multi-PR — Multi-Account Instagram Browser")
+        .with_inner_size(LogicalSize::new(1380.0, 820.0))
+        .build(&event_loop)
+        .expect("Failed to create main window");
+
+    let initial_size = window.inner_size().to_logical::<f64>(window.scale_factor());
+
+    let sidebar_ipc = proxy.clone();
+    let sidebar = WebViewBuilder::new()
+        .with_html(include_str!("ui.html"))
+        .with_bounds(Rect {
+            position: WryPos::new(0.0, 0.0).into(),
+            size: WrySize::new(SIDEBAR_WIDTH, initial_size.height).into(),
+        })
+        .with_ipc_handler(move |req| {
+            if let Ok(msg) = serde_json::from_str::<IpcMessage>(req.body()) {
+                let _ = sidebar_ipc.send_event(UserEvent::Ipc(msg));
+            }
+        })
+        .build_as_child(&window)?;
+
+    let mut profiles = load_profiles();
+    let mut instances: HashMap<String, AccountInstance> = HashMap::new();
+    let mut active_order: Vec<String> = Vec::new();
+    let mut layout_mode = String::from("grid"); // "grid" | "tab"
+    let mut focused_id: Option<String> = None;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(new_size),
+                ..
+            } => {
+                let logical = new_size.to_logical::<f64>(window.scale_factor());
+                let _ = sidebar.set_bounds(Rect {
+                    position: WryPos::new(0.0, 0.0).into(),
+                    size: WrySize::new(SIDEBAR_WIDTH, logical.height).into(),
+                });
+                relayout_webviews(
+                    &window,
+                    &instances,
+                    &active_order,
+                    &layout_mode,
+                    focused_id.as_deref(),
+                );
+            }
+            Event::UserEvent(UserEvent::Ipc(msg)) => {
+                match msg.action.as_str() {
+                    "init" => {
+                        push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                    }
+                    "add_profile" => {
+                        let id = format!(
+                            "akun_{}",
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0)
+                        );
+                        let ua = match msg.ua_preset.as_deref() {
+                            Some("android") => default_user_agent(2),
+                            Some("iphone") => default_user_agent(3),
+                            Some("mac") => default_user_agent(4),
+                            _ => default_user_agent(0),
+                        };
+                        let new_p = Profile {
+                            id,
+                            name: msg.name.unwrap_or_else(|| "Akun IG".to_string()),
+                            proxy_type: msg.proxy_type.unwrap_or_else(|| "none".to_string()),
+                            proxy_host: msg.proxy_host.unwrap_or_default(),
+                            proxy_port: msg.proxy_port.unwrap_or_default(),
+                            proxy_user: msg.proxy_user.unwrap_or_default(),
+                            proxy_pass: msg.proxy_pass.unwrap_or_default(),
+                            user_agent: ua,
+                            start_url: msg
+                                .start_url
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| "https://pr.social/login".to_string()),
+                            };
+                        profiles.push(new_p);
+                        save_profiles(&profiles);
+                        push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                    }
+                    "delete_profile" => {
+                        if let Some(id) = msg.id {
+                            if !instances.contains_key(&id) {
+                                profiles.retain(|p| p.id != id);
+                                save_profiles(&profiles);
+                                push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                            }
+                        }
+                    }
+                    "open_profile" => {
+                        if let Some(id) = msg.id {
+                            if !instances.contains_key(&id) && active_order.len() < MAX_ACTIVE_WINDOWS {
+                                if let Some(prof) = profiles.iter().find(|p| p.id == id) {
+                                    if let Ok(inst) = spawn_account_webview(&window, prof, &proxy) {
+                                        instances.insert(id.clone(), inst);
+                                        active_order.push(id.clone());
+                                        focused_id = Some(id);
+                                        relayout_webviews(
+                                            &window,
+                                            &instances,
+                                            &active_order,
+                                            &layout_mode,
+                                            focused_id.as_deref(),
+                                        );
+                                        push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "close_profile" => {
+                        if let Some(id) = msg.id {
+                            instances.remove(&id);
+                            active_order.retain(|x| x != &id);
+                            if focused_id.as_deref() == Some(id.as_str()) {
+                                focused_id = active_order.last().cloned();
+                            }
+                            relayout_webviews(
+                                &window,
+                                &instances,
+                                &active_order,
+                                &layout_mode,
+                                focused_id.as_deref(),
+                            );
+                            push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                        }
+                    }
+                    "focus_profile" => {
+                        if let Some(id) = msg.id {
+                            if instances.contains_key(&id) {
+                                focused_id = Some(id);
+                                if layout_mode == "tab" {
+                                    relayout_webviews(
+                                        &window,
+                                        &instances,
+                                        &active_order,
+                                        &layout_mode,
+                                        focused_id.as_deref(),
+                                    );
+                                }
+                                push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                            }
+                        }
+                    }
+                    "set_layout" => {
+                        if let Some(mode) = msg.layout {
+                            layout_mode = mode;
+                            relayout_webviews(
+                                &window,
+                                &instances,
+                                &active_order,
+                                &layout_mode,
+                                focused_id.as_deref(),
+                            );
+                            push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                        }
+                    }
+                    "open_pr" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                inst.active_tab = "pr".to_string();
+                                relayout_webviews(
+                                    &window,
+                                    &instances,
+                                    &active_order,
+                                    &layout_mode,
+                                    focused_id.as_deref(),
+                                );
+                            }
+                        }
+                    }
+                    "open_ig" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                if inst.ig_webview.is_none() {
+                                    if let Ok(ig_wv) = spawn_child_webview(
+                                        &window,
+                                        &mut inst.context,
+                                        "https://www.instagram.com/",
+                                        &inst.user_agent,
+                                        &inst.init_script,
+                                        inst.proxy_cfg.clone(),
+                                        Some(proxy.clone()),
+                                        Some((id.clone(), proxy.clone())),
+                                    ) {
+                                        inst.ig_webview = Some(ig_wv);
+                                    }
+                                }
+                                inst.active_tab = "ig".to_string();
+                                relayout_webviews(
+                                    &window,
+                                    &instances,
+                                    &active_order,
+                                    &layout_mode,
+                                    focused_id.as_deref(),
+                                );
+                            }
+                        }
+                    }
+                    "pr_follow_ig" => {
+                        if let (Some(id), Some(ig_url)) = (msg.id, msg.ig_url) {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                inst.pending_ig_follow = true;
+                                inst.active_tab = "ig".to_string();
+                                if let Some(ig_wv) = &inst.ig_webview {
+                                    let _ = ig_wv.load_url(&ig_url);
+                                } else if let Ok(ig_wv) = spawn_child_webview(
+                                    &window,
+                                    &mut inst.context,
+                                    &ig_url,
+                                    &inst.user_agent,
+                                    &inst.init_script,
+                                    inst.proxy_cfg.clone(),
+                                    Some(proxy.clone()),
+                                    Some((id.clone(), proxy.clone())),
+                                ) {
+                                    inst.ig_webview = Some(ig_wv);
+                                }
+                            }
+                            relayout_webviews(
+                                &window,
+                                &instances,
+                                &active_order,
+                                &layout_mode,
+                                focused_id.as_deref(),
+                            );
+                        }
+                    }
+                    "ig_follow_confirmed" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                inst.active_tab = "pr".to_string();
+                                let _ = inst
+                                    .pr_webview
+                                    .evaluate_script("window.__multiprCheckMyFollow && window.__multiprCheckMyFollow();");
+                            }
+                            relayout_webviews(
+                                &window,
+                                &instances,
+                                &active_order,
+                                &layout_mode,
+                                focused_id.as_deref(),
+                            );
+                        }
+                    }
+                    "cdp_click" => {
+                        if let (Some(id), Some(x), Some(y)) = (msg.id, msg.x, msg.y) {
+                            if let Some(inst) = instances.get(&id) {
+                                let wv = if msg.target.as_deref() == Some("ig") {
+                                    inst.ig_webview.as_ref().unwrap_or(&inst.pr_webview)
+                                } else {
+                                    &inst.pr_webview
+                                };
+                                dispatch_cdp_click(wv, x, y);
+                            }
+                        }
+                    }
+                    "gas_farm" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                inst.active_tab = "pr".to_string();
+                                let script = r#"
+                                    (function() {
+                                        if (window.location.pathname.includes('/tasks')) {
+                                            window.__multiprGasFarm && window.__multiprGasFarm();
+                                        } else {
+                                            sessionStorage.setItem('multipr_gas_farm', '1');
+                                            window.location.href = 'https://pr.social/tasks';
+                                        }
+                                    })();
+                                "#;
+                                let _ = inst.pr_webview.evaluate_script(script);
+                            }
+                            relayout_webviews(
+                                &window,
+                                &instances,
+                                &active_order,
+                                &layout_mode,
+                                focused_id.as_deref(),
+                            );
+                        }
+                    }
+                    "check_ip" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get(&id) {
+                                let wv = active_webview_ref(inst);
+                                let _ = wv.load_url("https://api.ipify.org?format=json");
+                            }
+                        }
+                    }
+                    "navigate_url" => {
+                        if let Some(raw_url) = msg.url {
+                            let target_id = msg.id.as_deref().or(focused_id.as_deref());
+                            if let Some(tid) = target_id {
+                                if let Some(inst) = instances.get(tid) {
+                                    let trimmed = raw_url.trim();
+                                    let full_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                                        trimmed.to_string()
+                                    } else {
+                                        format!("https://{}", trimmed)
+                                    };
+                                    let wv = active_webview_ref(inst);
+                                    let _ = wv.load_url(&full_url);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::UserEvent(UserEvent::IgPageLoaded(id)) => {
+                if let Some(inst) = instances.get_mut(&id) {
+                    if inst.pending_ig_follow {
+                        inst.pending_ig_follow = false;
+                        if let Some(ig_wv) = &inst.ig_webview {
+                            let _ = ig_wv.evaluate_script(
+                                "window.__multiprFollowIg && window.__multiprFollowIg();",
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+fn active_webview_ref(inst: &AccountInstance) -> &WebView {
+    if inst.active_tab == "ig" {
+        inst.ig_webview.as_ref().unwrap_or(&inst.pr_webview)
+    } else {
+        &inst.pr_webview
+    }
+}
+
+fn dispatch_cdp_click(webview: &WebView, x: f64, y: f64) {
+    let core = webview.webview();
+    let events = [
+        serde_json::json!({
+            "type": "mouseMoved",
+            "x": x,
+            "y": y
+        }),
+        serde_json::json!({
+            "type": "mousePressed",
+            "x": x,
+            "y": y,
+            "button": "left",
+            "clickCount": 1
+        }),
+        serde_json::json!({
+            "type": "mouseReleased",
+            "x": x,
+            "y": y,
+            "button": "left",
+            "clickCount": 1
+        }),
+    ];
+
+    let method = HSTRING::from("Input.dispatchMouseEvent");
+    for ev in events {
+        let params = HSTRING::from(ev.to_string());
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = core.CallDevToolsProtocolMethod(&method, &params, &handler);
+        }
+    }
+}
+
+fn spawn_child_webview(
+    window: &tao::window::Window,
+    context: &mut WebContext,
+    url: &str,
+    user_agent: &str,
+    init_script: &str,
+    proxy_cfg: Option<ProxyConfig>,
+    ipc_proxy: Option<EventLoopProxy<UserEvent>>,
+    ig_page_load: Option<(String, EventLoopProxy<UserEvent>)>,
+) -> wry::Result<WebView> {
+    let mut builder = WebViewBuilder::new_with_web_context(context)
+        .with_url(url)
+        .with_user_agent(user_agent)
+        .with_initialization_script(init_script)
+        .with_bounds(Rect {
+            position: WryPos::new(SIDEBAR_WIDTH, 0.0).into(),
+            size: WrySize::new(400.0, 600.0).into(),
+        });
+
+    if let Some(cfg) = proxy_cfg {
+        builder = builder.with_proxy_config(cfg);
+    }
+
+    if let Some(proxy) = ipc_proxy {
+        builder = builder.with_ipc_handler(move |req| {
+            if let Ok(msg) = serde_json::from_str::<IpcMessage>(req.body()) {
+                let _ = proxy.send_event(UserEvent::Ipc(msg));
+            }
+        });
+    }
+
+    if let Some((prof_id, proxy)) = ig_page_load {
+        builder = builder.with_on_page_load_handler(move |event, url| {
+            if matches!(event, PageLoadEvent::Finished) && url.contains("instagram.com") {
+                let _ = proxy.send_event(UserEvent::IgPageLoaded(prof_id.clone()));
+            }
+        });
+    }
+
+    builder.build_as_child(window)
+}
+
+fn spawn_account_webview(
+    window: &tao::window::Window,
+    prof: &Profile,
+    ipc_proxy: &EventLoopProxy<UserEvent>,
+) -> wry::Result<AccountInstance> {
+    let mut context = WebContext::new(Some(prof.session_dir()));
+    let init_script = antidetect::build_init_script(&prof.id);
+
+    let mut proxy_bridge: Option<ProxyBridge> = None;
+    let mut proxy_cfg: Option<ProxyConfig> = None;
+
+    let has_host = !prof.proxy_host.trim().is_empty() && !prof.proxy_port.trim().is_empty();
+    if has_host {
+        match prof.proxy_type.as_str() {
+            "http" => {
+                if !prof.proxy_user.is_empty() {
+                    if let Ok(bridge) = ProxyBridge::start(
+                        prof.proxy_host.clone(),
+                        prof.proxy_port.clone(),
+                        prof.proxy_user.clone(),
+                        prof.proxy_pass.clone(),
+                    ) {
+                        proxy_cfg = Some(ProxyConfig::Http(ProxyEndpoint {
+                            host: "127.0.0.1".to_string(),
+                            port: bridge.local_port.to_string(),
+                        }));
+                        proxy_bridge = Some(bridge);
+                    }
+                } else {
+                    proxy_cfg = Some(ProxyConfig::Http(ProxyEndpoint {
+                        host: prof.proxy_host.clone(),
+                        port: prof.proxy_port.clone(),
+                    }));
+                }
+            }
+            "socks5" => {
+                proxy_cfg = Some(ProxyConfig::Socks5(ProxyEndpoint {
+                    host: prof.proxy_host.clone(),
+                    port: prof.proxy_port.clone(),
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    let pr_webview = spawn_child_webview(
+        window,
+        &mut context,
+        &prof.start_url,
+        &prof.user_agent,
+        &init_script,
+        proxy_cfg.clone(),
+        Some(ipc_proxy.clone()),
+        None,
+    )?;
+
+    Ok(AccountInstance {
+        context,
+        pr_webview,
+        ig_webview: None,
+        active_tab: "pr".to_string(),
+        pending_ig_follow: false,
+        init_script,
+        user_agent: prof.user_agent.clone(),
+        proxy_cfg,
+        _proxy_bridge: proxy_bridge,
+    })
+}
+
+fn apply_instance_bounds(inst: &AccountInstance, visible: bool, rect: Rect) {
+    if !visible {
+        let _ = inst.pr_webview.set_visible(false);
+        if let Some(ig) = &inst.ig_webview {
+            let _ = ig.set_visible(false);
+        }
+        return;
+    }
+
+    let show_ig = inst.active_tab == "ig" && inst.ig_webview.is_some();
+    let _ = inst.pr_webview.set_visible(!show_ig);
+    if !show_ig {
+        let _ = inst.pr_webview.set_bounds(rect);
+    }
+    if let Some(ig) = &inst.ig_webview {
+        let _ = ig.set_visible(show_ig);
+        if show_ig {
+            let _ = ig.set_bounds(rect);
+        }
+    }
+}
+
+fn relayout_webviews(
+    window: &tao::window::Window,
+    instances: &HashMap<String, AccountInstance>,
+    active_order: &[String],
+    layout_mode: &str,
+    focused_id: Option<&str>,
+) {
+    if active_order.is_empty() {
+        return;
+    }
+
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let area_x = SIDEBAR_WIDTH;
+    let area_w = (size.width - SIDEBAR_WIDTH).max(200.0);
+    let area_h = size.height.max(200.0);
+
+    if layout_mode == "tab" {
+        let target_id = focused_id.or_else(|| active_order.last().map(|s| s.as_str()));
+        for id in active_order {
+            if let Some(inst) = instances.get(id) {
+                let is_visible = Some(id.as_str()) == target_id;
+                let rect = Rect {
+                    position: WryPos::new(area_x, 0.0).into(),
+                    size: WrySize::new(area_w, area_h).into(),
+                };
+                apply_instance_bounds(inst, is_visible, rect);
+            }
+        }
+        return;
+    }
+
+    // Grid layout for 1..=5 windows
+    let count = active_order.len();
+    let cols = if count == 1 {
+        1
+    } else if count <= 4 {
+        2
+    } else {
+        3
+    };
+    let rows = (count + cols - 1) / cols;
+    let cell_w = area_w / (cols as f64);
+    let cell_h = area_h / (rows as f64);
+
+    for (idx, id) in active_order.iter().enumerate() {
+        if let Some(inst) = instances.get(id) {
+            let col = idx % cols;
+            let row = idx / cols;
+            let x = area_x + (col as f64) * cell_w;
+            let y = (row as f64) * cell_h;
+            let rect = Rect {
+                position: WryPos::new(x, y).into(),
+                size: WrySize::new(cell_w, cell_h).into(),
+            };
+            apply_instance_bounds(inst, true, rect);
+        }
+    }
+}
+
+fn push_state(
+    sidebar: &WebView,
+    profiles: &[Profile],
+    active_order: &[String],
+    layout_mode: &str,
+    focused_id: Option<&str>,
+) {
+    let state = UiState {
+        profiles,
+        active_ids: active_order.to_vec(),
+        layout: layout_mode,
+        focused_id,
+    };
+    if let Ok(json) = serde_json::to_string(&state) {
+        let js = format!("window.renderState && window.renderState({});", json);
+        let _ = sidebar.evaluate_script(&js);
+    }
+}

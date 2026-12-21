@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    background: #0f1117;
+    color: #e6edf3;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid #262b38;
+    user-select: none;
+    overflow: hidden;
+  }
+  .header {
+    padding: 14px 16px;
+    background: #161922;
+    border-bottom: 1px solid #262b38;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand { font-size: 16px; font-weight: 700; letter-spacing: 0.4px; color: #fff; }
+  .badge {
+    font-size: 11px; font-weight: 600;
+    background: #1f6feb33; color: #58a6ff;
+    padding: 3px 8px; border-radius: 12px;
+    border: 1px solid #1f6feb66;
+  }
+  .toolbar {
+    padding: 10px 12px;
+    display: flex; gap: 6px;
+    border-bottom: 1px solid #262b38;
+  }
+  button {
+    cursor: pointer; border: none; border-radius: 6px;
+    font-size: 12px; font-weight: 600; padding: 7px 10px;
+    transition: background 0.15s, opacity 0.15s;
+  }
+  button:hover { opacity: 0.9; }
+  .btn-primary { background: #238636; color: #fff; flex: 1; }
+  .btn-secondary { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; }
+  .btn-secondary.active { background: #1f6feb; color: #fff; border-color: #388bfd; }
+  .btn-danger { background: #da363322; color: #f85149; border: 1px solid #da363355; }
+  .btn-sm { padding: 4px 8px; font-size: 11px; }
+
+  .list {
+    flex: 1; overflow-y: auto; padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .card {
+    background: #161922;
+    border: 1px solid #262b38;
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .card.active { border-color: #2ea043; background: #161f1b; }
+  .card.focused { box-shadow: 0 0 0 1px #58a6ff; }
+  .card-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .card-title {
+    display: flex; align-items: center; gap: 7px;
+    font-size: 13px; font-weight: 600; color: #fff;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #484f58; flex-shrink: 0; }
+  .dot.on { background: #3fb950; box-shadow: 0 0 6px #3fb950; }
+  .proxy-tag {
+    font-size: 11px; color: #8b949e;
+    background: #0d1117; padding: 3px 6px; border-radius: 4px;
+    border: 1px solid #21262d;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .card-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+
+  .modal {
+    display: none; position: fixed; inset: 0;
+    background: rgba(10, 12, 18, 0.96);
+    padding: 14px; overflow-y: auto; z-index: 20;
+    flex-direction: column; gap: 10px;
+  }
+  .modal.open { display: flex; }
+  .modal h3 { font-size: 14px; color: #fff; margin-bottom: 2px; }
+  label { font-size: 11px; color: #8b949e; display: block; margin-bottom: 3px; }
+  input, select {
+    width: 100%; padding: 7px 9px; border-radius: 6px;
+    background: #0d1117; color: #e6edf3;
+    border: 1px solid #30363d; font-size: 12px;
+  }
+  .row { display: flex; gap: 6px; }
+  .row > div { flex: 1; }
+  .footer-note {
+    padding: 8px 12px; font-size: 11px; color: #8b949e;
+    border-top: 1px solid #262b38; background: #161922;
+  }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">multi-PR</div>
+    <div class="badge" id="activeBadge">0 / 5 Aktif</div>
+  </div>
+
+  <div class="toolbar">
+    <button class="btn-primary" onclick="openForm()">+ Akun</button>
+    <button class="btn-secondary active" id="btnGrid" onclick="setLayout('grid')">Grid</button>
+    <button class="btn-secondary" id="btnTab" onclick="setLayout('tab')">Fokus</button>
+  </div>
+
+  <div class="toolbar" style="padding: 8px 12px;">
+    <input id="urlBar" placeholder="Buka URL di jendela fokus..." onkeydown="if(event.key==='Enter') goUrl()" />
+    <button class="btn-secondary" onclick="goUrl()">Go</button>
+  </div>
+
+  <div class="list" id="profileList"></div>
+
+  <div class="footer-note">
+    Tips: Pakai "Cek IP" setelah Buka akun untuk memastikan IP proxy sudah aktif.
+  </div>
+
+  <!-- Form Tambah Akun -->
+  <div class="modal" id="formModal">
+    <h3>Tambah Profil Akun</h3>
+    <div>
+      <label>Nama Akun</label>
+      <input id="fName" placeholder="Contoh: Akun PR 3" />
+    </div>
+    <div>
+      <label>URL Awal</label>
+      <input id="fUrl" value="https://pr.social/login" placeholder="https://pr.social/login" />
+    </div>
+    <div>
+      <label>Tipe Proxy</label>
+      <select id="fProxyType" onchange="toggleProxyFields()">
+        <option value="none">Tanpa Proxy (IP Asli)</option>
+        <option value="http">HTTP / HTTPS Proxy</option>
+        <option value="socks5">SOCKS5 Proxy (Tanpa Auth)</option>
+      </select>
+    </div>
+    <div id="proxyFields" style="display:none; flex-direction:column; gap:8px;">
+      <div class="row">
+        <div style="flex:2">
+          <label>IP / Host Proxy</label>
+          <input id="fHost" placeholder="103.15.22.10" />
+        </div>
+        <div style="flex:1">
+          <label>Port</label>
+          <input id="fPort" placeholder="8080" />
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label>Username (Opsional)</label>
+          <input id="fUser" placeholder="user" />
+        </div>
+        <div>
+          <label>Password (Opsional)</label>
+          <input id="fPass" type="password" placeholder="pass" />
+        </div>
+      </div>
+    </div>
+    <div>
+      <label>Perangkat (User-Agent)</label>
+      <select id="fUa">
+        <option value="win">Windows Chrome (Desktop)</option>
+        <option value="android">Android Pixel 8 (Mobile)</option>
+        <option value="iphone">iPhone Safari (Mobile)</option>
+        <option value="mac">macOS Chrome (Desktop)</option>
+      </select>
+    </div>
+    <div class="row" style="margin-top:6px;">
+      <button class="btn-secondary" style="flex:1" onclick="closeForm()">Batal</button>
+      <button class="btn-primary" style="flex:1" onclick="saveProfile()">Simpan</button>
+    </div>
+  </div>
+
+<script>
+  let appState = { profiles: [], activeIds: [], layout: 'grid', focusedId: null };
+
+  function post(action, payload = {}) {
+    window.ipc.postMessage(JSON.stringify({ action, ...payload }));
+  }
+
+  window.renderState = function(state) {
+    appState = state;
+    document.getElementById('activeBadge').textContent = `${state.activeIds.length} / 5 Aktif`;
+    document.getElementById('btnGrid').classList.toggle('active', state.layout === 'grid');
+    document.getElementById('btnTab').classList.toggle('active', state.layout === 'tab');
+
+    const list = document.getElementById('profileList');
+    list.innerHTML = '';
+
+    state.profiles.forEach(p => {
+      const isActive = state.activeIds.includes(p.id);
+      const isFocused = state.focusedId === p.id;
+      const proxyText = (p.proxy_type === 'none' || !p.proxy_host)
+        ? 'Direct (IP Asli)'
+        : `${p.proxy_type.toUpperCase()}://${p.proxy_host}:${p.proxy_port}`;
+
+      const card = document.createElement('div');
+      card.className = `card ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`;
+      card.innerHTML = `
+        <div class="card-top">
+          <div class="card-title">
+            <span class="dot ${isActive ? 'on' : ''}"></span>
+            <span>${escapeHtml(p.name)}</span>
+          </div>
+        </div>
+        <div class="proxy-tag" title="${escapeHtml(proxyText)}">${escapeHtml(proxyText)}</div>
+        <div class="card-actions">
+          ${isActive
+            ? `<button class="btn-secondary btn-sm" onclick="post('focus_profile',{id:'${p.id}'})">Fokus</button>
+               <button class="btn-secondary btn-sm" onclick="post('check_ip',{id:'${p.id}'})">Cek IP</button>
+               <button class="btn-secondary btn-sm" onclick="post('open_pr',{id:'${p.id}'})">PR</button>
+               <button class="btn-secondary btn-sm" onclick="post('open_ig',{id:'${p.id}'})">IG</button>
+               <button class="btn-primary btn-sm" onclick="post('gas_farm',{id:'${p.id}'})">Gas Farm</button>
+               <button class="btn-danger btn-sm" onclick="post('close_profile',{id:'${p.id}'})">Tutup</button>`
+            : `<button class="btn-primary btn-sm" onclick="post('open_profile',{id:'${p.id}'})">Buka</button>
+               <button class="btn-danger btn-sm" onclick="post('delete_profile',{id:'${p.id}'})">Hapus</button>`
+          }
+        </div>
+      `;
+      list.appendChild(card);
+    });
+  };
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  }
+
+  function setLayout(mode) { post('set_layout', { layout: mode }); }
+  function goUrl() {
+    const url = document.getElementById('urlBar').value.trim();
+    if (url) post('navigate_url', { url });
+  }
+  function openForm() { document.getElementById('formModal').classList.add('open'); }
+  function closeForm() { document.getElementById('formModal').classList.remove('open'); }
+  function toggleProxyFields() {
+    const t = document.getElementById('fProxyType').value;
+    document.getElementById('proxyFields').style.display = (t === 'none') ? 'none' : 'flex';
+  }
+
+  function saveProfile() {
+    const name = document.getElementById('fName').value.trim() || 'Akun Baru';
+    const start_url = document.getElementById('fUrl').value.trim() || 'https://pr.social/login';
+    const proxy_type = document.getElementById('fProxyType').value;
+    const proxy_host = document.getElementById('fHost').value.trim();
+    const proxy_port = document.getElementById('fPort').value.trim();
+    const proxy_user = document.getElementById('fUser').value.trim();
+    const proxy_pass = document.getElementById('fPass').value;
+    const ua_preset = document.getElementById('fUa').value;
+
+    post('add_profile', { name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset });
+    document.getElementById('fName').value = '';
+    document.getElementById('fUrl').value = 'https://pr.social/login';
+    document.getElementById('fHost').value = '';
+    document.getElementById('fPort').value = '';
+    document.getElementById('fUser').value = '';
+    document.getElementById('fPass').value = '';
+    closeForm();
+  }
+
+  // Request initial state when loaded
+  window.addEventListener('DOMContentLoaded', () => post('init'));
+</script>
+</body>
+</html>
