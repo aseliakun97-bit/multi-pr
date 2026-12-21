@@ -37,10 +37,22 @@ impl Profile {
     }
 }
 
+/// Folder data selalu sama, tidak tergantung working directory saat aplikasi dijalankan.
+/// - Debug build (`cargo run`): tetap di `<root project>/data`
+/// - Release build: di `<folder exe>/data` supaya portabel
+/// - Bisa dioverride lewat env `MULTIPR_DATA_DIR`
 pub fn data_root() -> PathBuf {
-    let dir = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("data");
+    let dir = if let Ok(custom) = std::env::var("MULTIPR_DATA_DIR") {
+        PathBuf::from(custom)
+    } else if cfg!(debug_assertions) {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data")
+    } else {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+            .join("data")
+    };
     let _ = fs::create_dir_all(&dir);
     dir
 }

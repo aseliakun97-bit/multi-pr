@@ -54,6 +54,8 @@ struct UiState<'a> {
     profiles: &'a [Profile],
     #[serde(rename = "activeIds")]
     active_ids: Vec<String>,
+    #[serde(rename = "farmingIds")]
+    farming_ids: Vec<String>,
     layout: &'a str,
     #[serde(rename = "focusedId")]
     focused_id: Option<&'a str>,
@@ -65,6 +67,7 @@ struct AccountInstance {
     ig_webview: Option<WebView>,
     active_tab: String, // "pr" | "ig"
     pending_ig_follow: bool,
+    is_farming: bool,
     init_script: String,
     user_agent: String,
     proxy_cfg: Option<ProxyConfig>,
@@ -111,6 +114,10 @@ fn main() -> wry::Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                // Drop semua WebView dulu supaya WebView2 menutup dengan rapi
+                // dan cookie/sesi tiap profil sempat tersimpan ke disk.
+                instances.clear();
+                active_order.clear();
                 *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent {
@@ -133,7 +140,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 match msg.action.as_str() {
                     "init" => {
-                        push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                     }
                     "add_profile" => {
                         let id = format!(
@@ -165,14 +172,14 @@ fn main() -> wry::Result<()> {
                             };
                         profiles.push(new_p);
                         save_profiles(&profiles);
-                        push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                     }
                     "delete_profile" => {
                         if let Some(id) = msg.id {
                             if !instances.contains_key(&id) {
                                 profiles.retain(|p| p.id != id);
                                 save_profiles(&profiles);
-                                push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                             }
                         }
                     }
@@ -191,7 +198,7 @@ fn main() -> wry::Result<()> {
                                             &layout_mode,
                                             focused_id.as_deref(),
                                         );
-                                        push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                                     }
                                 }
                             }
@@ -211,7 +218,7 @@ fn main() -> wry::Result<()> {
                                 &layout_mode,
                                 focused_id.as_deref(),
                             );
-                            push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                         }
                     }
                     "focus_profile" => {
@@ -227,7 +234,7 @@ fn main() -> wry::Result<()> {
                                         focused_id.as_deref(),
                                     );
                                 }
-                                push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                             }
                         }
                     }
@@ -241,7 +248,7 @@ fn main() -> wry::Result<()> {
                                 &layout_mode,
                                 focused_id.as_deref(),
                             );
-                            push_state(&sidebar, &profiles, &active_order, &layout_mode, focused_id.as_deref());
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                         }
                     }
                     "open_pr" => {
@@ -348,6 +355,7 @@ fn main() -> wry::Result<()> {
                         if let Some(id) = msg.id {
                             if let Some(inst) = instances.get_mut(&id) {
                                 inst.active_tab = "pr".to_string();
+                                inst.is_farming = true;
                                 let script = r#"
                                     (function() {
                                         if (window.location.pathname.includes('/tasks')) {
@@ -360,6 +368,7 @@ fn main() -> wry::Result<()> {
                                 "#;
                                 let _ = inst.pr_webview.evaluate_script(script);
                             }
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                             relayout_webviews(
                                 &window,
                                 &instances,
@@ -369,11 +378,38 @@ fn main() -> wry::Result<()> {
                             );
                         }
                     }
+                    "stop_farm" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                inst.is_farming = false;
+                                let _ = inst.pr_webview.evaluate_script(
+                                    "window.__multiprStopFarm && window.__multiprStopFarm();",
+                                );
+                            }
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                        }
+                    }
+                    "farming_stopped" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                inst.is_farming = false;
+                            }
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                        }
+                    }
                     "check_ip" => {
                         if let Some(id) = msg.id {
                             if let Some(inst) = instances.get(&id) {
                                 let wv = active_webview_ref(inst);
                                 let _ = wv.load_url("https://api.ipify.org?format=json");
+                            }
+                        }
+                    }
+                    "refresh_tab" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get(&id) {
+                                let wv = active_webview_ref(inst);
+                                let _ = wv.evaluate_script("window.location.reload();");
                             }
                         }
                     }
@@ -560,6 +596,7 @@ fn spawn_account_webview(
         ig_webview: None,
         active_tab: "pr".to_string(),
         pending_ig_follow: false,
+        is_farming: false,
         init_script,
         user_agent: prof.user_agent.clone(),
         proxy_cfg,
@@ -652,12 +689,19 @@ fn push_state(
     sidebar: &WebView,
     profiles: &[Profile],
     active_order: &[String],
+    instances: &HashMap<String, AccountInstance>,
     layout_mode: &str,
     focused_id: Option<&str>,
 ) {
+    let farming_ids: Vec<String> = instances
+        .iter()
+        .filter(|(_, inst)| inst.is_farming)
+        .map(|(id, _)| id.clone())
+        .collect();
     let state = UiState {
         profiles,
         active_ids: active_order.to_vec(),
+        farming_ids,
         layout: layout_mode,
         focused_id,
     };

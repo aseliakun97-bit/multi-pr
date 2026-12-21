@@ -202,13 +202,17 @@
         ? 'Direct (IP Asli)'
         : `${p.proxy_type.toUpperCase()}://${p.proxy_host}:${p.proxy_port}`;
 
+      const isFarming = (state.farmingIds || []).includes(p.id);
       const card = document.createElement('div');
       card.className = `card ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`;
       card.innerHTML = `
-        <div class="card-top">
+        <div class="card-head">
           <div class="card-title">
             <span class="dot ${isActive ? 'on' : ''}"></span>
             <span>${escapeHtml(p.name)}</span>
+            ${isActive ? (isFarming
+              ? `<span style="font-size:11px;color:#22c55e;font-weight:600;margin-left:6px;">● Farming</span>`
+              : `<span style="font-size:11px;color:#64748b;margin-left:6px;">Idle</span>`) : ''}
           </div>
         </div>
         <div class="proxy-tag" title="${escapeHtml(proxyText)}">${escapeHtml(proxyText)}</div>
@@ -218,7 +222,10 @@
                <button class="btn-secondary btn-sm" onclick="post('check_ip',{id:'${p.id}'})">Cek IP</button>
                <button class="btn-secondary btn-sm" onclick="post('open_pr',{id:'${p.id}'})">PR</button>
                <button class="btn-secondary btn-sm" onclick="post('open_ig',{id:'${p.id}'})">IG</button>
-               <button class="btn-primary btn-sm" onclick="post('gas_farm',{id:'${p.id}'})">Gas Farm</button>
+               <button class="btn-secondary btn-sm" onclick="post('refresh_tab',{id:'${p.id}'})">Refresh</button>
+               ${isFarming
+                 ? `<button class="btn-danger btn-sm" onclick="post('stop_farm',{id:'${p.id}'})">Stop Farm</button>`
+                 : `<button class="btn-primary btn-sm" onclick="post('gas_farm',{id:'${p.id}'})">Gas Farm</button>`}
                <button class="btn-danger btn-sm" onclick="post('close_profile',{id:'${p.id}'})">Tutup</button>`
             : `<button class="btn-primary btn-sm" onclick="post('open_profile',{id:'${p.id}'})">Buka</button>
                <button class="btn-danger btn-sm" onclick="post('delete_profile',{id:'${p.id}'})">Hapus</button>`

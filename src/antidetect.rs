@@ -62,8 +62,77 @@ pub fn build_init_script(profile_id: &str) -> String {
       }}
     }};
 
+    const DAILY_FOLLOW_LIMIT = 50;
+    const getDailyFollowCount = () => {{
+      try {{
+        const today = new Date().toISOString().slice(0, 10);
+        const raw = localStorage.getItem('multipr_daily_follow');
+        if (!raw) return 0;
+        const data = JSON.parse(raw);
+        return data.date === today ? (data.count || 0) : 0;
+      }} catch (e) {{
+        return 0;
+      }}
+    }};
+    const incrementDailyFollowCount = () => {{
+      try {{
+        const today = new Date().toISOString().slice(0, 10);
+        const next = getDailyFollowCount() + 1;
+        localStorage.setItem('multipr_daily_follow', JSON.stringify({{ date: today, count: next }}));
+        return next;
+      }} catch (e) {{
+        return 1;
+      }}
+    }};
+    const syncDailyCountFromDashboard = () => {{
+      try {{
+        const extractCardNum = (label) => {{
+          const nodes = Array.from(document.querySelectorAll('div, section, article, span, p'));
+          for (const el of nodes) {{
+            const txt = (el.innerText || '').trim();
+            if (txt.length > 80) continue;
+            const re = new RegExp('^' + label + '\\s*[:\\n]?\\s*(\\d+)', 'i');
+            const m = txt.match(re);
+            if (m) return parseInt(m[1], 10) || 0;
+          }}
+          return null;
+        }};
+        const todayVal = extractCardNum('today');
+        const reviewVal = extractCardNum('on review');
+        if (todayVal !== null || reviewVal !== null) {{
+          const serverTotal = (todayVal || 0) + (reviewVal || 0);
+          const localTotal = getDailyFollowCount();
+          if (serverTotal > localTotal) {{
+            const today = new Date().toISOString().slice(0, 10);
+            localStorage.setItem('multipr_daily_follow', JSON.stringify({{ date: today, count: serverTotal }}));
+          }}
+        }}
+      }} catch (e) {{}}
+    }};
+
+    const notifyFarmingStopped = () => {{
+      try {{
+        if (window.ipc && window.ipc.postMessage) {{
+          window.ipc.postMessage(JSON.stringify({{ action: 'farming_stopped', id: PROFILE_ID }}));
+        }}
+      }} catch (e) {{}}
+    }};
+
+    window.__multiprStopFarm = function() {{
+      window.__multiprFarming = false;
+      window.__multiprStopped = true;
+      notifyFarmingStopped();
+    }};
+
     window.__multiprGasFarm = function() {{
       if (window.__multiprFarming) return;
+      window.__multiprStopped = false;
+      syncDailyCountFromDashboard();
+      if (getDailyFollowCount() >= DAILY_FOLLOW_LIMIT) {{
+        console.log('[multi-PR] Daily follow limit (50) reached.');
+        notifyFarmingStopped();
+        return;
+      }}
       window.__multiprFarming = true;
 
       const isVisible = (el) => {{
@@ -160,9 +229,14 @@ pub fn build_init_script(profile_id: &str) -> String {
       const maxSteps = 35;
 
       const tick = () => {{
+        if (window.__multiprStopped) {{
+          window.__multiprFarming = false;
+          return;
+        }}
         steps++;
         if (steps > maxSteps) {{
           window.__multiprFarming = false;
+          notifyFarmingStopped();
           return;
         }}
         if (busy) {{
@@ -174,8 +248,37 @@ pub fn build_init_script(profile_id: &str) -> String {
         if (modals.length > 0) {{
           const modalText = modals.map(m => (m.innerText || '').toLowerCase()).join('\n');
           const nextBtn = findModalButton(['next task']);
+          const skipBtn = findModalButton(['skip']);
           const startBtn = findModalButton(['start']);
           const checkFollowBtn = findModalButton(['check my follow']);
+
+          const needsProof = modalText.includes('screenshot')
+            || modalText.includes('upload')
+            || modalText.includes('proof')
+            || modalText.includes('bukti')
+            || modalText.includes('attach');
+          const isOtherPlatform = modalText.includes('tiktok')
+            || modalText.includes('youtube')
+            || modalText.includes('telegram')
+            || modalText.includes('twitter')
+            || modalText.includes('facebook')
+            || modalText.includes('threads');
+          const isNonFollowTask = (modalText.includes('like ') || modalText.includes('comment') || modalText.includes('repost'))
+            && !modalText.includes('follow');
+
+          // STATE 0: Skip non-IG-follow tasks or tasks requiring screenshot/proof
+          if (needsProof || isOtherPlatform || isNonFollowTask) {{
+            const bypassBtn = nextBtn || skipBtn;
+            if (bypassBtn) {{
+              busy = true;
+              setTimeout(() => {{
+                sendTrustedClick(bypassBtn, 'pr');
+                busy = false;
+                setTimeout(tick, randBetween(900, 1600));
+              }}, randBetween(800, 1500));
+              return;
+            }}
+          }}
 
           // STATE A: Task full / taken ("Next task" button visible) -> click Next task
           if (nextBtn) {{
@@ -193,6 +296,7 @@ pub fn build_init_script(profile_id: &str) -> String {
             const igUrl = extractIgUrlFromModal();
             if (igUrl) {{
               window.__multiprFarming = false;
+              incrementDailyFollowCount();
               setTimeout(() => {{
                 if (window.ipc && window.ipc.postMessage) {{
                   window.ipc.postMessage(JSON.stringify({{
@@ -338,7 +442,14 @@ pub fn build_init_script(profile_id: &str) -> String {
           if (checkBtn) {{
             clearInterval(timer);
             checkBtn.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
-            setTimeout(() => sendTrustedClick(checkBtn, 'pr'), randBetween(600, 1200));
+            setTimeout(() => {{
+              sendTrustedClick(checkBtn, 'pr');
+              if (getDailyFollowCount() < DAILY_FOLLOW_LIMIT) {{
+                setTimeout(() => {{
+                  window.__multiprGasFarm && window.__multiprGasFarm();
+                }}, randBetween(2500, 3800));
+              }}
+            }}, randBetween(600, 1200));
           }} else if (tries >= 20) {{
             clearInterval(timer);
           }}
@@ -347,6 +458,7 @@ pub fn build_init_script(profile_id: &str) -> String {
     }};
 
     window.addEventListener('DOMContentLoaded', () => {{
+      setTimeout(syncDailyCountFromDashboard, 1800);
       if (sessionStorage.getItem('multipr_gas_farm') === '1' && window.location.pathname.includes('/tasks')) {{
         sessionStorage.removeItem('multipr_gas_farm');
         setTimeout(() => window.__multiprGasFarm && window.__multiprGasFarm(), randBetween(600, 1200));
