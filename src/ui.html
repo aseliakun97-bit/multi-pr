@@ -178,6 +178,21 @@
       <button class="btn-primary" style="flex:1" onclick="saveProfile()">Simpan</button>
     </div>
   </div>
+</div>
+
+<div class="modal-bg" id="farmModal">
+  <div class="modal">
+    <h3 style="margin-bottom:10px;">Pilih Platform Farming</h3>
+    <p style="font-size:12px;color:#94a3b8;margin-bottom:14px;">Pilih target tugas yang ingin dikerjakan:</p>
+    <div style="display:flex;gap:8px;">
+      <button class="btn-primary" style="flex:1" onclick="startFarmWith('ig')">Instagram (IG)</button>
+      <button class="btn-secondary" style="flex:1" onclick="startFarmWith('x')">X (Twitter)</button>
+    </div>
+    <div class="modal-actions" style="margin-top:10px;">
+      <button class="btn-danger" style="width:100%" onclick="closeFarmModal()">Batal</button>
+    </div>
+  </div>
+</div>
 
 <script>
   let appState = { profiles: [], activeIds: [], layout: 'grid', focusedId: null };
@@ -203,6 +218,7 @@
         : `${p.proxy_type.toUpperCase()}://${p.proxy_host}:${p.proxy_port}`;
 
       const isFarming = (state.farmingIds || []).includes(p.id);
+      const dc = (state.dailyCounts && state.dailyCounts[p.id]) || [0, 0];
       const card = document.createElement('div');
       card.className = `card ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`;
       card.innerHTML = `
@@ -216,20 +232,47 @@
           </div>
         </div>
         <div class="proxy-tag" title="${escapeHtml(proxyText)}">${escapeHtml(proxyText)}</div>
-        <div class="card-actions">
+        <div style="display:flex;gap:8px;margin-top:6px;">
+          <div style="flex:1;background:#0f172a;border:1px solid #1e293b;border-radius:6px;padding:4px 6px;">
+            <div style="display:flex;justify-content:space-between;font-size:10px;color:#cbd5e1;margin-bottom:3px;">
+              <span>IG</span><b>${dc[0]}/50</b>
+            </div>
+            <div style="height:4px;background:#1e293b;border-radius:99px;overflow:hidden;">
+              <div style="height:100%;width:${Math.min(100, (dc[0]/50)*100)}%;background:linear-gradient(90deg,#ec4899,#a855f7);"></div>
+            </div>
+          </div>
+          <div style="flex:1;background:#0f172a;border:1px solid #1e293b;border-radius:6px;padding:4px 6px;">
+            <div style="display:flex;justify-content:space-between;font-size:10px;color:#cbd5e1;margin-bottom:3px;">
+              <span>X</span><b>${dc[1]}/50</b>
+            </div>
+            <div style="height:4px;background:#1e293b;border-radius:99px;overflow:hidden;">
+              <div style="height:100%;width:${Math.min(100, (dc[1]/50)*100)}%;background:linear-gradient(90deg,#38bdf8,#6366f1);"></div>
+            </div>
+          </div>
+        </div>
+        <div class="card-actions" style="flex-direction:column;gap:5px;margin-top:8px;">
           ${isActive
-            ? `<button class="btn-secondary btn-sm" onclick="post('focus_profile',{id:'${p.id}'})">Fokus</button>
-               <button class="btn-secondary btn-sm" onclick="post('check_ip',{id:'${p.id}'})">Cek IP</button>
-               <button class="btn-secondary btn-sm" onclick="post('open_pr',{id:'${p.id}'})">PR</button>
-               <button class="btn-secondary btn-sm" onclick="post('open_ig',{id:'${p.id}'})">IG</button>
-               <button class="btn-secondary btn-sm" onclick="post('refresh_tab',{id:'${p.id}'})">Refresh</button>
-               ${isFarming
-                 ? `<button class="btn-danger btn-sm" onclick="post('stop_farm',{id:'${p.id}'})">Stop Farm</button>`
-                 : `<button class="btn-primary btn-sm" onclick="post('gas_farm',{id:'${p.id}'})">Gas Farm</button>`}
-               <button class="btn-danger btn-sm" onclick="post('close_profile',{id:'${p.id}'})">Tutup</button>`
-            : `<button class="btn-primary btn-sm" onclick="post('open_profile',{id:'${p.id}'})">Buka</button>
-               <button class="btn-danger btn-sm" onclick="post('delete_profile',{id:'${p.id}'})">Hapus</button>`
-          }
+            ? `<div style="display:flex;gap:4px;width:100%;">
+                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('open_pr',{id:'${p.id}'})">PR</button>
+                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('open_ig',{id:'${p.id}'})">IG</button>
+                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('open_x',{id:'${p.id}'})">X</button>
+                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('refresh_tab',{id:'${p.id}'})">↻</button>
+               </div>
+               <div style="display:flex;gap:4px;width:100%;">
+                 ${isFarming
+                   ? `<button class="btn-danger btn-sm" style="flex:1" onclick="post('stop_farm',{id:'${p.id}'})">■ Stop Farm</button>`
+                   : `<button class="btn-primary btn-sm" style="flex:1" onclick="post('gas_farm',{id:'${p.id}',platform:'ig'})">▶ Gas IG</button>
+                      <button class="btn-primary btn-sm" style="flex:1;background:#0284c7;" onclick="post('gas_farm',{id:'${p.id}',platform:'x'})">▶ Gas X</button>`}
+               </div>
+               <div style="display:flex;gap:4px;width:100%;">
+                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('focus_profile',{id:'${p.id}'})">Fokus</button>
+                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('check_ip',{id:'${p.id}'})">Cek IP</button>
+                 <button class="btn-danger btn-sm" style="flex:1" onclick="post('close_profile',{id:'${p.id}'})">Tutup</button>
+               </div>`
+            : `<div style="display:flex;gap:4px;width:100%;">
+                 <button class="btn-primary btn-sm" style="flex:1" onclick="post('open_profile',{id:'${p.id}'})">Buka</button>
+                 <button class="btn-danger btn-sm" style="flex:1" onclick="post('delete_profile',{id:'${p.id}'})">Hapus</button>
+               </div>`}
         </div>
       `;
       list.appendChild(card);
@@ -238,6 +281,20 @@
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  }
+
+  function chooseFarmPlatform(id) {
+    window.__pendingFarmId = id;
+    document.getElementById('farmModal').style.display = 'flex';
+  }
+  function startFarmWith(platform) {
+    document.getElementById('farmModal').style.display = 'none';
+    if (window.__pendingFarmId) {
+      post('gas_farm', { id: window.__pendingFarmId, platform });
+    }
+  }
+  function closeFarmModal() {
+    document.getElementById('farmModal').style.display = 'none';
   }
 
   function setLayout(mode) { post('set_layout', { layout: mode }); }

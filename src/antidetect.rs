@@ -8,19 +8,13 @@ pub fn build_init_script(profile_id: &str) -> String {
 
     let cores = [4, 6, 8, 12][(seed as usize) % 4];
     let memory = [4, 8, 16][((seed >> 2) as usize) % 3];
-    let noise = ((seed % 5) as i32) - 2; // -2..+2 subtle pixel noise
     let safe_id = profile_id.replace('\'', "");
 
     format!(
         r#"
 (function() {{
   try {{
-    // 1. Hide webdriver flag
-    Object.defineProperty(navigator, 'webdriver', {{
-      get: () => false
-    }});
-
-    // 2. Per-profile hardware specs
+    // 1. Per-profile hardware specs
     Object.defineProperty(navigator, 'hardwareConcurrency', {{
       get: () => {cores}
     }});
@@ -28,17 +22,7 @@ pub fn build_init_script(profile_id: &str) -> String {
       get: () => {memory}
     }});
 
-    // 3. Subtle deterministic Canvas fingerprint noise per profile
-    const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-    CanvasRenderingContext2D.prototype.getImageData = function() {{
-      const imageData = origGetImageData.apply(this, arguments);
-      if (imageData && imageData.data && imageData.data.length > 4) {{
-        imageData.data[0] = Math.max(0, Math.min(255, imageData.data[0] + ({noise})));
-      }}
-      return imageData;
-    }};
-
-    // 4. multi-PR Human-like Gas Farm Runner (uses native CDP isTrusted:true click)
+    // 2. multi-PR Human-like Gas Farm Runner (uses native CDP isTrusted:true click)
     const PROFILE_ID = '{safe_id}';
     const randBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
@@ -63,35 +47,27 @@ pub fn build_init_script(profile_id: &str) -> String {
     }};
 
     const DAILY_FOLLOW_LIMIT = 50;
-    const getDailyFollowCount = () => {{
+    const getDailyCount = (platform) => (window.__multiprDailyCounts && window.__multiprDailyCounts[platform]) || 0;
+    const incrementDailyCount = (platform) => {{
+      if (!window.__multiprDailyCounts) window.__multiprDailyCounts = {{ ig: 0, tiktok: 0 }};
+      const next = getDailyCount(platform) + 1;
+      window.__multiprDailyCounts[platform] = next;
       try {{
-        const today = new Date().toISOString().slice(0, 10);
-        const raw = localStorage.getItem('multipr_daily_follow');
-        if (!raw) return 0;
-        const data = JSON.parse(raw);
-        return data.date === today ? (data.count || 0) : 0;
-      }} catch (e) {{
-        return 0;
-      }}
+        if (window.ipc && window.ipc.postMessage) {{
+          window.ipc.postMessage(JSON.stringify({{ action: 'sync_daily_count', id: PROFILE_ID, platform, count: next }}));
+        }}
+      }} catch (e) {{}}
+      return next;
     }};
-    const incrementDailyFollowCount = () => {{
-      try {{
-        const today = new Date().toISOString().slice(0, 10);
-        const next = getDailyFollowCount() + 1;
-        localStorage.setItem('multipr_daily_follow', JSON.stringify({{ date: today, count: next }}));
-        return next;
-      }} catch (e) {{
-        return 1;
-      }}
-    }};
+    const bothLimitsReached = () => getDailyCount('ig') >= DAILY_FOLLOW_LIMIT && getDailyCount('x') >= DAILY_FOLLOW_LIMIT;
     const syncDailyCountFromDashboard = () => {{
       try {{
         const extractCardNum = (label) => {{
           const nodes = Array.from(document.querySelectorAll('div, section, article, span, p'));
           for (const el of nodes) {{
             const txt = (el.innerText || '').trim();
-            if (txt.length > 80) continue;
-            const re = new RegExp('^' + label + '\\s*[:\\n]?\\s*(\\d+)', 'i');
+            if (txt.length > 120) continue;
+            const re = new RegExp('^' + label + '\\b[\\s\\S]*?(\\d+)\\s*tasks?', 'i');
             const m = txt.match(re);
             if (m) return parseInt(m[1], 10) || 0;
           }}
@@ -101,10 +77,13 @@ pub fn build_init_script(profile_id: &str) -> String {
         const reviewVal = extractCardNum('on review');
         if (todayVal !== null || reviewVal !== null) {{
           const serverTotal = (todayVal || 0) + (reviewVal || 0);
-          const localTotal = getDailyFollowCount();
-          if (serverTotal > localTotal) {{
-            const today = new Date().toISOString().slice(0, 10);
-            localStorage.setItem('multipr_daily_follow', JSON.stringify({{ date: today, count: serverTotal }}));
+          const localTotal = getDailyCount('ig') + getDailyCount('tiktok');
+          if (serverTotal > localTotal && localTotal === 0) {{
+            const estIg = Math.min(serverTotal, DAILY_FOLLOW_LIMIT);
+            window.__multiprDailyCounts = {{ ig: estIg, tiktok: Math.max(0, serverTotal - estIg) }};
+            if (window.ipc && window.ipc.postMessage) {{
+              window.ipc.postMessage(JSON.stringify({{ action: 'sync_daily_count', id: PROFILE_ID, platform: 'ig', count: estIg }}));
+            }}
           }}
         }}
       }} catch (e) {{}}
@@ -121,6 +100,7 @@ pub fn build_init_script(profile_id: &str) -> String {
     window.__multiprStopFarm = function() {{
       window.__multiprFarming = false;
       window.__multiprStopped = true;
+      window.__multiprBypassLimit = false;
       notifyFarmingStopped();
     }};
 
@@ -128,11 +108,36 @@ pub fn build_init_script(profile_id: &str) -> String {
       if (window.__multiprFarming) return;
       window.__multiprStopped = false;
       syncDailyCountFromDashboard();
-      if (getDailyFollowCount() >= DAILY_FOLLOW_LIMIT) {{
-        console.log('[multi-PR] Daily follow limit (50) reached.');
-        notifyFarmingStopped();
-        return;
+      const targetPlat = window.__multiprTargetPlatform || 'ig';
+      if (getDailyCount(targetPlat) >= DAILY_FOLLOW_LIMIT && !window.__multiprBypassLimit) {{
+        const label = targetPlat === 'x' ? 'X (Twitter)' : 'Instagram';
+        const lanjut = confirm('Batas harian 50 akun ' + label + ' sudah tercapai. Apakah Anda ingin tetap melanjutkan farming?');
+        if (!lanjut) {{
+          notifyFarmingStopped();
+          return;
+        }}
+        window.__multiprBypassLimit = true;
       }}
+
+      // Pastikan filter platform (IG / X) diklik terlebih dahulu jika masih di "All networks"
+      const bodyTxt = (document.body.innerText || '').toLowerCase();
+      if (bodyTxt.includes('all networks')) {{
+        const allBtn = Array.from(document.querySelectorAll('button, a, div[role="button"]'))
+          .find(el => (el.innerText || '').trim().toLowerCase() === 'all');
+        if (allBtn && allBtn.parentElement) {{
+          const siblings = Array.from(allBtn.parentElement.children);
+          const targetIdx = targetPlat === 'x' ? 2 : 1;
+          const filterBtn = siblings[targetIdx];
+          if (filterBtn) {{
+            filterBtn.click();
+            setTimeout(() => {{
+              window.__multiprGasFarm && window.__multiprGasFarm();
+            }}, randBetween(1200, 1800));
+            return;
+          }}
+        }}
+      }}
+
       window.__multiprFarming = true;
 
       const isVisible = (el) => {{
@@ -257,17 +262,21 @@ pub fn build_init_script(profile_id: &str) -> String {
             || modalText.includes('proof')
             || modalText.includes('bukti')
             || modalText.includes('attach');
-          const isOtherPlatform = modalText.includes('tiktok')
-            || modalText.includes('youtube')
+          const isOtherPlatform = modalText.includes('youtube')
             || modalText.includes('telegram')
-            || modalText.includes('twitter')
+            || modalText.includes('tiktok')
             || modalText.includes('facebook')
             || modalText.includes('threads');
+          const isX = modalText.includes('twitter') || modalText.includes('x.com');
+          const isIg = modalText.includes('instagram');
+          const platformLimitHit = !window.__multiprBypassLimit
+            && ((isIg && getDailyCount('ig') >= DAILY_FOLLOW_LIMIT)
+              || (isX && getDailyCount('x') >= DAILY_FOLLOW_LIMIT));
           const isNonFollowTask = (modalText.includes('like ') || modalText.includes('comment') || modalText.includes('repost'))
             && !modalText.includes('follow');
 
-          // STATE 0: Skip non-IG-follow tasks or tasks requiring screenshot/proof
-          if (needsProof || isOtherPlatform || isNonFollowTask) {{
+          // STATE 0: Skip non-follow tasks, unsupported platforms, proof-required tasks, or platform limit hit
+          if (needsProof || isOtherPlatform || isNonFollowTask || platformLimitHit) {{
             const bypassBtn = nextBtn || skipBtn;
             if (bypassBtn) {{
               busy = true;
@@ -296,7 +305,7 @@ pub fn build_init_script(profile_id: &str) -> String {
             const igUrl = extractIgUrlFromModal();
             if (igUrl) {{
               window.__multiprFarming = false;
-              incrementDailyFollowCount();
+              incrementDailyCount('ig');
               setTimeout(() => {{
                 if (window.ipc && window.ipc.postMessage) {{
                   window.ipc.postMessage(JSON.stringify({{
@@ -444,10 +453,12 @@ pub fn build_init_script(profile_id: &str) -> String {
             checkBtn.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
             setTimeout(() => {{
               sendTrustedClick(checkBtn, 'pr');
-              if (getDailyFollowCount() < DAILY_FOLLOW_LIMIT) {{
+              if (!bothLimitsReached() || window.__multiprBypassLimit) {{
                 setTimeout(() => {{
                   window.__multiprGasFarm && window.__multiprGasFarm();
                 }}, randBetween(2500, 3800));
+              }} else {{
+                notifyFarmingStopped();
               }}
             }}, randBetween(600, 1200));
           }} else if (tries >= 20) {{

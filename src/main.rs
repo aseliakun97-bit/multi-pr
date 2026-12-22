@@ -41,6 +41,16 @@ struct IpcMessage {
     ig_url: Option<String>,
     x: Option<f64>,
     y: Option<f64>,
+    count: Option<u32>,
+    platform: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct DailyCounts {
+    date: String,
+    ig: u32,
+    #[serde(default)]
+    x: u32,
 }
 
 #[derive(Debug)]
@@ -56,6 +66,8 @@ struct UiState<'a> {
     active_ids: Vec<String>,
     #[serde(rename = "farmingIds")]
     farming_ids: Vec<String>,
+    #[serde(rename = "dailyCounts")]
+    daily_counts: HashMap<String, (u32, u32)>,
     layout: &'a str,
     #[serde(rename = "focusedId")]
     focused_id: Option<&'a str>,
@@ -65,7 +77,8 @@ struct AccountInstance {
     context: WebContext,
     pr_webview: WebView,
     ig_webview: Option<WebView>,
-    active_tab: String, // "pr" | "ig"
+    x_webview: Option<WebView>,
+    active_tab: String, // "pr" | "ig" | "x"
     pending_ig_follow: bool,
     is_farming: bool,
     init_script: String,
@@ -290,9 +303,37 @@ fn main() -> wry::Result<()> {
                                     &layout_mode,
                                     focused_id.as_deref(),
                                 );
-                            }
-                        }
-                    }
+                                }
+                                }
+                                }
+                                "open_x" => {
+                                    if let Some(id) = msg.id {
+                                        if let Some(inst) = instances.get_mut(&id) {
+                                            if inst.x_webview.is_none() {
+                                                if let Ok(x_wv) = spawn_child_webview(
+                                                    &window,
+                                                    &mut inst.context,
+                                                    "https://x.com/",
+                                                    &inst.user_agent,
+                                                    &inst.init_script,
+                                                    inst.proxy_cfg.clone(),
+                                                    Some(proxy.clone()),
+                                                    None,
+                                                ) {
+                                                    inst.x_webview = Some(x_wv);
+                                                }
+                                            }
+                                            inst.active_tab = "x".to_string();
+                                            relayout_webviews(
+                                                &window,
+                                                &instances,
+                                                &active_order,
+                                                &layout_mode,
+                                                focused_id.as_deref(),
+                                            );
+                                        }
+                                    }
+                                }
                     "pr_follow_ig" => {
                         if let (Some(id), Some(ig_url)) = (msg.id, msg.ig_url) {
                             if let Some(inst) = instances.get_mut(&id) {
@@ -326,9 +367,10 @@ fn main() -> wry::Result<()> {
                         if let Some(id) = msg.id {
                             if let Some(inst) = instances.get_mut(&id) {
                                 inst.active_tab = "pr".to_string();
-                                let _ = inst
-                                    .pr_webview
-                                    .evaluate_script("window.__multiprCheckMyFollow && window.__multiprCheckMyFollow();");
+                                inst.ig_webview = None;
+                                let _ = inst.pr_webview.evaluate_script(
+                                    "window.__multiprCheckMyFollow && window.__multiprCheckMyFollow();",
+                                );
                             }
                             relayout_webviews(
                                 &window,
@@ -353,20 +395,43 @@ fn main() -> wry::Result<()> {
                     }
                     "gas_farm" => {
                         if let Some(id) = msg.id {
-                            if let Some(inst) = instances.get_mut(&id) {
-                                inst.active_tab = "pr".to_string();
-                                inst.is_farming = true;
-                                let script = r#"
-                                    (function() {
-                                        if (window.location.pathname.includes('/tasks')) {
+                            let (ig_c, tt_c) = {
+                                let path = profile::data_root().join("daily_follows.json");
+                                let today = format!(
+                                    "{}",
+                                    std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_secs() / 86400)
+                                        .unwrap_or(0)
+                                );
+                                std::fs::read_to_string(&path)
+                                    .ok()
+                                    .and_then(|s| serde_json::from_str::<HashMap<String, DailyCounts>>(&s).ok())
+                                    .and_then(|m| m.get(&id).cloned())
+                                    .filter(|dc| dc.date == today)
+                                    .map(|dc| (dc.ig, dc.x))
+                                    .unwrap_or((0, 0))
+                                    };
+                                    if let Some(inst) = instances.get_mut(&id) {
+                                    let target_plat = msg.platform.clone().unwrap_or_else(|| "ig".to_string());
+                                    inst.active_tab = "pr".to_string();
+                                    inst.is_farming = true;
+                                    let script = format!(
+                                    r#"
+                                        (function() {{
+                                            window.__multiprDailyCounts = {{ ig: {}, x: {} }};
+                                            window.__multiprTargetPlatform = '{}';
+                                        if (window.location.pathname.includes('/tasks')) {{
                                             window.__multiprGasFarm && window.__multiprGasFarm();
-                                        } else {
+                                        }} else {{
                                             sessionStorage.setItem('multipr_gas_farm', '1');
                                             window.location.href = 'https://pr.social/tasks';
-                                        }
-                                    })();
-                                "#;
-                                let _ = inst.pr_webview.evaluate_script(script);
+                                        }}
+                                    }})();
+                                "#,
+                                    ig_c, tt_c, target_plat
+                                );
+                                let _ = inst.pr_webview.evaluate_script(&script);
                             }
                             push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
                             relayout_webviews(
@@ -395,6 +460,35 @@ fn main() -> wry::Result<()> {
                                 inst.is_farming = false;
                             }
                             push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                        }
+                    }
+                    "sync_daily_count" => {
+                        if let (Some(id), Some(c)) = (msg.id, msg.count) {
+                            let path = profile::data_root().join("daily_follows.json");
+                            let today = format!(
+                                "{}",
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs() / 86400)
+                                    .unwrap_or(0)
+                            );
+                            let mut map: HashMap<String, DailyCounts> = std::fs::read_to_string(&path)
+                                .ok()
+                                .and_then(|s| serde_json::from_str(&s).ok())
+                                .unwrap_or_default();
+                            let entry = map.entry(id).or_default();
+                            if entry.date != today {
+                                entry.date = today;
+                                entry.ig = 0;
+                                entry.x = 0;
+                            }
+                            match msg.platform.as_deref() {
+                                Some("x") => entry.x = c,
+                                _ => entry.ig = c,
+                            }
+                            if let Ok(json) = serde_json::to_string_pretty(&map) {
+                                let _ = std::fs::write(&path, json);
+                            }
                         }
                     }
                     "check_ip" => {
@@ -453,6 +547,8 @@ fn main() -> wry::Result<()> {
 fn active_webview_ref(inst: &AccountInstance) -> &WebView {
     if inst.active_tab == "ig" {
         inst.ig_webview.as_ref().unwrap_or(&inst.pr_webview)
+    } else if inst.active_tab == "x" {
+        inst.x_webview.as_ref().unwrap_or(&inst.pr_webview)
     } else {
         &inst.pr_webview
     }
@@ -506,6 +602,7 @@ fn spawn_child_webview(
         .with_url(url)
         .with_user_agent(user_agent)
         .with_initialization_script(init_script)
+        .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Allow)
         .with_bounds(Rect {
             position: WryPos::new(SIDEBAR_WIDTH, 0.0).into(),
             size: WrySize::new(400.0, 600.0).into(),
@@ -518,7 +615,13 @@ fn spawn_child_webview(
     if let Some(proxy) = ipc_proxy {
         builder = builder.with_ipc_handler(move |req| {
             if let Ok(msg) = serde_json::from_str::<IpcMessage>(req.body()) {
-                let _ = proxy.send_event(UserEvent::Ipc(msg));
+                match msg.action.as_str() {
+                    "pr_follow_ig" | "ig_follow_confirmed" | "cdp_click" | "farming_stopped"
+                    | "sync_daily_count" => {
+                        let _ = proxy.send_event(UserEvent::Ipc(msg));
+                    }
+                    _ => {}
+                }
             }
         });
     }
@@ -594,6 +697,7 @@ fn spawn_account_webview(
         context,
         pr_webview,
         ig_webview: None,
+        x_webview: None,
         active_tab: "pr".to_string(),
         pending_ig_follow: false,
         is_farming: false,
@@ -610,18 +714,28 @@ fn apply_instance_bounds(inst: &AccountInstance, visible: bool, rect: Rect) {
         if let Some(ig) = &inst.ig_webview {
             let _ = ig.set_visible(false);
         }
+        if let Some(x_wv) = &inst.x_webview {
+            let _ = x_wv.set_visible(false);
+        }
         return;
     }
 
     let show_ig = inst.active_tab == "ig" && inst.ig_webview.is_some();
-    let _ = inst.pr_webview.set_visible(!show_ig);
-    if !show_ig {
+    let show_x = inst.active_tab == "x" && inst.x_webview.is_some();
+    let _ = inst.pr_webview.set_visible(!show_ig && !show_x);
+    if !show_ig && !show_x {
         let _ = inst.pr_webview.set_bounds(rect);
     }
     if let Some(ig) = &inst.ig_webview {
         let _ = ig.set_visible(show_ig);
         if show_ig {
             let _ = ig.set_bounds(rect);
+        }
+    }
+    if let Some(x_wv) = &inst.x_webview {
+        let _ = x_wv.set_visible(show_x);
+        if show_x {
+            let _ = x_wv.set_bounds(rect);
         }
     }
 }
@@ -698,10 +812,29 @@ fn push_state(
         .filter(|(_, inst)| inst.is_farming)
         .map(|(id, _)| id.clone())
         .collect();
+    let daily_counts: HashMap<String, (u32, u32)> = {
+        let path = profile::data_root().join("daily_follows.json");
+        let today = format!(
+            "{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() / 86400)
+                .unwrap_or(0)
+        );
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<HashMap<String, DailyCounts>>(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, dc)| dc.date == today)
+            .map(|(id, dc)| (id, (dc.ig, dc.x)))
+            .collect()
+    };
     let state = UiState {
         profiles,
         active_ids: active_order.to_vec(),
         farming_ids,
+        daily_counts,
         layout: layout_mode,
         focused_id,
     };
