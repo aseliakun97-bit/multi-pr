@@ -2,329 +2,705 @@
 <html lang="id">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>multi-PR</title>
 <style>
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface-2: #0b1220;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --green: #10b981;
+    --yellow: #f59e0b;
+    --red: #ef4444;
+    --purple: #8b5cf6;
+  }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    font-family: 'Segoe UI', system-ui, sans-serif;
-    background: #0f1117;
-    color: #e6edf3;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
     height: 100vh;
     display: flex;
     flex-direction: column;
-    border-right: 1px solid #262b38;
-    user-select: none;
     overflow: hidden;
+    font-size: 12px;
+    user-select: none;
   }
+
   .header {
-    padding: 14px 16px;
-    background: #161922;
-    border-bottom: 1px solid #262b38;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .header-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
-  .brand { font-size: 16px; font-weight: 700; letter-spacing: 0.4px; color: #fff; }
-  .badge {
-    font-size: 11px; font-weight: 600;
-    background: #1f6feb33; color: #58a6ff;
-    padding: 3px 8px; border-radius: 12px;
-    border: 1px solid #1f6feb66;
+  .title { font-size: 14px; font-weight: 700; letter-spacing: -0.2px; }
+  .pill {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
   }
-  .toolbar {
-    padding: 10px 12px;
-    display: flex; gap: 6px;
-    border-bottom: 1px solid #262b38;
+  .pill.active { color: var(--green); border-color: rgba(16,185,129,0.4); }
+
+  .warp-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
   }
+  .warp-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11px;
+  }
+  .dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--muted);
+  }
+  .dot.ok { background: var(--green); }
+  .dot.warn { background: var(--yellow); }
+  .dot.err { background: var(--red); }
+
+  .controls { display: flex; gap: 4px; }
+  .url-row { display: flex; gap: 4px; }
+
+  .error-banner {
+    display: none;
+    background: rgba(239,68,68,0.14);
+    border-bottom: 1px solid rgba(239,68,68,0.45);
+    color: #fca5a5;
+    padding: 6px 10px;
+    font-size: 11px;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 6px;
+    line-height: 1.35;
+  }
+  .error-banner.show { display: flex; }
+
   button {
-    cursor: pointer; border: none; border-radius: 6px;
-    font-size: 12px; font-weight: 600; padding: 7px 10px;
-    transition: background 0.15s, opacity 0.15s;
+    cursor: pointer;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 8px;
+    color: var(--text);
+    background: var(--surface);
+    transition: background 0.12s;
   }
-  button:hover { opacity: 0.9; }
-  .btn-primary { background: #238636; color: #fff; flex: 1; }
-  .btn-secondary { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; }
-  .btn-secondary.active { background: #1f6feb; color: #fff; border-color: #388bfd; }
-  .btn-danger { background: #da363322; color: #f85149; border: 1px solid #da363355; }
-  .btn-sm { padding: 4px 8px; font-size: 11px; }
+  button:hover { background: #273549; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-green { background: #059669; color: #fff; }
+  .btn-green:hover { background: #047857; }
+  .btn-danger { background: rgba(239,68,68,0.15); color: #fca5a5; border-color: rgba(239,68,68,0.35); }
+  .btn-danger:hover { background: rgba(239,68,68,0.28); }
+  .btn-ghost { background: transparent; border-color: var(--border); color: var(--muted); }
+  .btn-ghost:hover { color: var(--text); background: var(--surface); }
+  .btn-ghost.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn-sm { padding: 4px 7px; font-size: 11px; }
+  .btn-xs { padding: 2px 6px; font-size: 10px; }
+
+  input, select {
+    width: 100%;
+    padding: 6px 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font-size: 11px;
+    font-family: inherit;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
 
   .list {
-    flex: 1; overflow-y: auto; padding: 10px 12px;
-    display: flex; flex-direction: column; gap: 8px;
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
+  .list::-webkit-scrollbar { width: 5px; }
+  .list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
   .card {
-    background: #161922;
-    border: 1px solid #262b38;
+    background: var(--surface);
+    border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 10px 12px;
-    display: flex; flex-direction: column; gap: 8px;
+    padding: 8px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
   }
-  .card.active { border-color: #2ea043; background: #161f1b; }
-  .card.focused { box-shadow: 0 0 0 1px #58a6ff; }
-  .card-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  .card.open { border-color: rgba(16,185,129,0.55); }
+  .card.focused { border-color: var(--accent); }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
   }
-  .card-title {
-    display: flex; align-items: center; gap: 7px;
-    font-size: 13px; font-weight: 600; color: #fff;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  .card-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
   }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #484f58; flex-shrink: 0; }
-  .dot.on { background: #3fb950; box-shadow: 0 0 6px #3fb950; }
-  .proxy-tag {
-    font-size: 11px; color: #8b949e;
-    background: #0d1117; padding: 3px 6px; border-radius: 4px;
-    border: 1px solid #21262d;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  .card-name {
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .card-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+  .status-badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    background: var(--surface-2);
+    color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .status-badge.farming {
+    background: rgba(139,92,246,0.2);
+    color: #c4b5fd;
+    border-color: rgba(139,92,246,0.5);
+  }
+  .status-badge.open {
+    background: rgba(16,185,129,0.14);
+    color: #6ee7b7;
+    border-color: rgba(16,185,129,0.4);
+  }
+
+  .ip-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 10px;
+    color: var(--muted);
+    background: var(--surface-2);
+    padding: 4px 7px;
+    border-radius: 5px;
+    border: 1px solid rgba(51,65,85,0.6);
+  }
+  .ip-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .ip-text.ok { color: #6ee7b7; }
+  .ip-text.err { color: #fca5a5; }
+
+  .prog-row { display: flex; gap: 6px; }
+  .prog-item {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .prog-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .prog-track {
+    height: 4px;
+    background: var(--surface-2);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .prog-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .prog-fill.ig { background: #ec4899; }
+  .prog-fill.x { background: #38bdf8; }
+
+  .seg {
+    display: flex;
+    gap: 3px;
+    background: var(--surface-2);
+    padding: 3px;
+    border-radius: 6px;
+  }
+  .seg button {
+    flex: 1;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 0;
+    font-size: 10px;
+    border-radius: 4px;
+  }
+  .seg button.active {
+    background: var(--accent);
+    color: #fff;
+  }
+  .seg button.refresh-btn { flex: 0 0 28px; }
+
+  .act-row { display: flex; gap: 4px; align-items: center; }
+  .menu-wrap { position: relative; }
+  .menu-pop {
+    display: none;
+    position: absolute;
+    right: 0;
+    bottom: 28px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px;
+    min-width: 120px;
+    z-index: 30;
+    flex-direction: column;
+    gap: 2px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+  }
+  .menu-pop.open { display: flex; }
+  .menu-pop button {
+    text-align: left;
+    background: transparent;
+    padding: 5px 8px;
+    font-size: 11px;
+    border-radius: 4px;
+  }
+  .menu-pop button:hover { background: var(--surface); }
+  .menu-pop button.danger { color: #fca5a5; }
 
   .modal {
-    display: none; position: fixed; inset: 0;
-    background: rgba(10, 12, 18, 0.96);
-    padding: 14px; overflow-y: auto; z-index: 20;
-    flex-direction: column; gap: 10px;
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(2,6,23,0.75);
+    z-index: 50;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
   }
   .modal.open { display: flex; }
-  .modal h3 { font-size: 14px; color: #fff; margin-bottom: 2px; }
-  label { font-size: 11px; color: #8b949e; display: block; margin-bottom: 3px; }
-  input, select {
-    width: 100%; padding: 7px 9px; border-radius: 6px;
-    background: #0d1117; color: #e6edf3;
-    border: 1px solid #30363d; font-size: 12px;
+  .modal-box {
+    width: 100%;
+    max-height: 92vh;
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
-  .row { display: flex; gap: 6px; }
-  .row > div { flex: 1; }
-  .footer-note {
-    padding: 8px 12px; font-size: 11px; color: #8b949e;
-    border-top: 1px solid #262b38; background: #161922;
+  .modal-box h3 { font-size: 13px; font-weight: 700; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 10px; color: var(--muted); font-weight: 600; }
+  .row2 { display: flex; gap: 6px; }
+  .row2 > * { flex: 1; }
+  details {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    background: var(--surface-2);
+  }
+  summary {
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .adv-body {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .empty {
+    text-align: center;
+    color: var(--muted);
+    padding: 28px 10px;
+    font-size: 11px;
+    line-height: 1.5;
   }
 </style>
 </head>
 <body>
   <div class="header">
-    <div class="brand">multi-PR</div>
-    <div class="badge" id="activeBadge">0 / 5 Aktif</div>
-  </div>
-
-  <div class="toolbar">
-    <button class="btn-primary" onclick="openForm()">+ Akun</button>
-    <button class="btn-secondary active" id="btnGrid" onclick="setLayout('grid')">Grid</button>
-    <button class="btn-secondary" id="btnTab" onclick="setLayout('tab')">Fokus</button>
-  </div>
-
-  <div class="toolbar" style="padding: 8px 12px;">
-    <input id="urlBar" placeholder="Buka URL di jendela fokus..." onkeydown="if(event.key==='Enter') goUrl()" />
-    <button class="btn-secondary" onclick="goUrl()">Go</button>
-  </div>
-
-  <div class="list" id="profileList"></div>
-
-  <div class="footer-note">
-    Tips: Pakai "Cek IP" setelah Buka akun untuk memastikan IP proxy sudah aktif.
-  </div>
-
-  <!-- Form Tambah Akun -->
-  <div class="modal" id="formModal">
-    <h3>Tambah Profil Akun</h3>
-    <div>
-      <label>Nama Akun</label>
-      <input id="fName" placeholder="Contoh: Akun PR 3" />
+    <div class="header-top">
+      <div class="title">multi-PR</div>
+      <div id="activeBadge" class="pill">0 / 5 Aktif</div>
     </div>
-    <div>
-      <label>URL Awal</label>
-      <input id="fUrl" value="https://pr.social/login" placeholder="https://pr.social/login" />
-    </div>
-    <div>
-      <label>Tipe Proxy</label>
-      <select id="fProxyType" onchange="toggleProxyFields()">
-        <option value="none">Tanpa Proxy (IP Asli)</option>
-        <option value="http">HTTP / HTTPS Proxy</option>
-        <option value="socks5">SOCKS5 Proxy (Tanpa Auth)</option>
-      </select>
-    </div>
-    <div id="proxyFields" style="display:none; flex-direction:column; gap:8px;">
-      <div class="row">
-        <div style="flex:2">
-          <label>IP / Host Proxy</label>
-          <input id="fHost" placeholder="103.15.22.10" />
-        </div>
-        <div style="flex:1">
-          <label>Port</label>
-          <input id="fPort" placeholder="8080" />
-        </div>
+
+    <div class="warp-bar">
+      <div class="warp-info">
+        <span id="warpDot" class="dot"></span>
+        <span id="warpText">WARP: Mati</span>
       </div>
-      <div class="row">
-        <div>
-          <label>Username (Opsional)</label>
-          <input id="fUser" placeholder="user" />
-        </div>
-        <div>
-          <label>Password (Opsional)</label>
-          <input id="fPass" type="password" placeholder="pass" />
-        </div>
+      <button id="warpBtn" class="btn-xs btn-primary" onclick="toggleWarp()">Nyalakan</button>
+    </div>
+
+    <div class="controls">
+      <button class="btn-primary btn-sm" style="flex:1" onclick="openForm()">+ Akun</button>
+      <button id="btnTab" class="btn-ghost btn-sm active" onclick="setLayout('tab')">Fokus</button>
+      <button id="btnGrid" class="btn-ghost btn-sm" onclick="setLayout('grid')">Grid</button>
+    </div>
+
+    <div class="url-row">
+      <input id="urlBar" placeholder="Buka URL di akun aktif..." onkeydown="if(event.key==='Enter') goUrl()" />
+      <button class="btn-ghost btn-sm" onclick="goUrl()">Go</button>
+    </div>
+  </div>
+
+  <div id="errorBanner" class="error-banner">
+    <span id="errorMsg" style="flex:1"></span>
+    <button class="btn-xs btn-danger" onclick="post('dismiss_error')">OK</button>
+  </div>
+
+  <div id="profileList" class="list">
+    <div class="empty">Memuat profil...</div>
+  </div>
+
+  <div id="formModal" class="modal" onclick="if(event.target===this) closeForm()">
+    <div class="modal-box">
+      <h3 id="formTitle">Tambah Profil Akun</h3>
+      <div class="field">
+        <label>Nama Akun</label>
+        <input id="fName" placeholder="Contoh: Akun IG 1" />
       </div>
-    </div>
-    <div>
-      <label>Perangkat (User-Agent)</label>
-      <select id="fUa">
-        <option value="win">Windows Chrome (Desktop)</option>
-        <option value="android">Android Pixel 8 (Mobile)</option>
-        <option value="iphone">iPhone Safari (Mobile)</option>
-        <option value="mac">macOS Chrome (Desktop)</option>
-      </select>
-    </div>
-    <div class="row">
-      <div>
-        <label>Timezone (Cocokkan dgn Proxy)</label>
-        <select id="fTimezone">
-          <option value="">Auto (Ikut OS)</option>
-          <option value="Asia/Jakarta">WIB (Asia/Jakarta)</option>
-          <option value="Asia/Makassar">WITA (Asia/Makassar)</option>
-          <option value="Asia/Kuala_Lumpur">MY (Asia/Kuala_Lumpur)</option>
-          <option value="Asia/Singapore">SG (Asia/Singapore)</option>
-          <option value="America/New_York">US East (New York)</option>
-          <option value="America/Los_Angeles">US West (Los Angeles)</option>
-          <option value="Europe/London">UK (London)</option>
-          <option value="Asia/Tokyo">JP (Tokyo)</option>
+      <div class="field">
+        <label>Tipe Proxy</label>
+        <select id="fProxyType" onchange="toggleProxyFields()">
+          <option value="none">Direct (Tanpa Proxy)</option>
+          <option value="socks5">SOCKS5 (LightWarp / Proxy)</option>
+          <option value="http">HTTP Proxy</option>
         </select>
       </div>
-      <div>
-        <label>Locale / Bahasa</label>
-        <select id="fLocale">
-          <option value="">Auto (Ikut OS)</option>
-          <option value="id-ID">id-ID (Indonesia)</option>
-          <option value="en-MY">en-MY (Malaysia EN)</option>
-          <option value="ms-MY">ms-MY (Malaysia MS)</option>
-          <option value="en-US">en-US (US English)</option>
-          <option value="en-GB">en-GB (UK English)</option>
-          <option value="en-SG">en-SG (Singapore)</option>
-          <option value="ja-JP">ja-JP (Japan)</option>
-        </select>
+      <div id="proxyFields" style="display:none;flex-direction:column;gap:6px;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer;">
+          <input type="checkbox" id="fAutoProxy" checked onchange="onAutoProxyToggle()" />
+          Proxy LightWarp otomatis (pilih slot kosong)
+        </label>
+        <div class="row2">
+          <div class="field">
+            <label>Host</label>
+            <input id="fHost" placeholder="127.0.0.1" />
+          </div>
+          <div class="field">
+            <label>Port</label>
+            <input id="fPort" placeholder="40001" />
+          </div>
+        </div>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;" id="warpQuickSlots"></div>
+        <div class="row2">
+          <div class="field">
+            <label>Username (Opsional)</label>
+            <input id="fUser" placeholder="" />
+          </div>
+          <div class="field">
+            <label>Password (Opsional)</label>
+            <input id="fPass" type="password" placeholder="" />
+          </div>
+        </div>
+      </div>
+
+      <details>
+        <summary>Pengaturan Lanjutan (URL, Device, Zona)</summary>
+        <div class="adv-body">
+          <div class="field">
+            <label>URL Awal</label>
+            <input id="fUrl" value="https://pr.social/login" />
+          </div>
+          <div class="field">
+            <label>Device / User-Agent</label>
+            <select id="fUa">
+              <option value="win">Windows Desktop (Edge/Chrome)</option>
+              <option value="android">Android Mobile</option>
+              <option value="iphone">iPhone (iOS Safari)</option>
+              <option value="mac">macOS Desktop</option>
+            </select>
+          </div>
+          <div class="row2">
+            <div class="field">
+              <label>Timezone</label>
+              <select id="fTimezone">
+                <option value="">Otomatis</option>
+                <option value="Asia/Jakarta">WIB (Asia/Jakarta)</option>
+                <option value="Asia/Makassar">WITA (Asia/Makassar)</option>
+                <option value="Asia/Singapore">Singapore</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Bahasa</label>
+              <select id="fLocale">
+                <option value="">Otomatis</option>
+                <option value="id-ID">id-ID</option>
+                <option value="en-US">en-US</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div class="row2" style="margin-top:4px;">
+        <button class="btn-ghost" onclick="closeForm()">Batal</button>
+        <button class="btn-primary" onclick="saveProfile()">Simpan</button>
       </div>
     </div>
-    <div class="row" style="margin-top:6px;">
-      <button class="btn-secondary" style="flex:1" onclick="closeForm()">Batal</button>
-      <button class="btn-primary" style="flex:1" onclick="saveProfile()">Simpan</button>
-    </div>
   </div>
-</div>
-
-<div class="modal-bg" id="farmModal">
-  <div class="modal">
-    <h3 style="margin-bottom:10px;">Pilih Platform Farming</h3>
-    <p style="font-size:12px;color:#94a3b8;margin-bottom:14px;">Pilih target tugas yang ingin dikerjakan:</p>
-    <div style="display:flex;gap:8px;">
-      <button class="btn-primary" style="flex:1" onclick="startFarmWith('ig')">Instagram (IG)</button>
-      <button class="btn-secondary" style="flex:1" onclick="startFarmWith('x')">X (Twitter)</button>
-    </div>
-    <div class="modal-actions" style="margin-top:10px;">
-      <button class="btn-danger" style="width:100%" onclick="closeFarmModal()">Batal</button>
-    </div>
-  </div>
-</div>
 
 <script>
-  let appState = { profiles: [], activeIds: [], layout: 'grid', focusedId: null };
+  let appState = { profiles: [], activeIds: [], focusedId: null, layoutMode: 'tab', warp: null, lastError: null };
+  let confirmDeleteId = null;
+  let openMenuId = null;
+  let editingProfileId = null;
 
-  function post(action, payload = {}) {
-    window.ipc.postMessage(JSON.stringify({ action, ...payload }));
+  function post(action, extra = {}) {
+    if (window.ipc) window.ipc.postMessage(JSON.stringify({ action, ...extra }));
   }
-
-  window.renderState = function(state) {
-    appState = state;
-    document.getElementById('activeBadge').textContent = `${state.activeIds.length} / 5 Aktif`;
-    document.getElementById('btnGrid').classList.toggle('active', state.layout === 'grid');
-    document.getElementById('btnTab').classList.toggle('active', state.layout === 'tab');
-
-    const list = document.getElementById('profileList');
-    list.innerHTML = '';
-
-    state.profiles.forEach(p => {
-      const isActive = state.activeIds.includes(p.id);
-      const isFocused = state.focusedId === p.id;
-      const proxyText = (p.proxy_type === 'none' || !p.proxy_host)
-        ? 'Direct (IP Asli)'
-        : `${p.proxy_type.toUpperCase()}://${p.proxy_host}:${p.proxy_port}`;
-
-      const isFarming = (state.farmingIds || []).includes(p.id);
-      const dc = (state.dailyCounts && state.dailyCounts[p.id]) || [0, 0];
-      const card = document.createElement('div');
-      card.className = `card ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`;
-      card.innerHTML = `
-        <div class="card-head">
-          <div class="card-title">
-            <span class="dot ${isActive ? 'on' : ''}"></span>
-            <span>${escapeHtml(p.name)}</span>
-            ${isActive ? (isFarming
-              ? `<span style="font-size:11px;color:#22c55e;font-weight:600;margin-left:6px;">● Farming</span>`
-              : `<span style="font-size:11px;color:#64748b;margin-left:6px;">Idle</span>`) : ''}
-          </div>
-        </div>
-        <div class="proxy-tag" title="${escapeHtml(proxyText)}">${escapeHtml(proxyText)}</div>
-        <div style="display:flex;gap:8px;margin-top:6px;">
-          <div style="flex:1;background:#0f172a;border:1px solid #1e293b;border-radius:6px;padding:4px 6px;">
-            <div style="display:flex;justify-content:space-between;font-size:10px;color:#cbd5e1;margin-bottom:3px;">
-              <span>IG</span><b>${dc[0]}/50</b>
-            </div>
-            <div style="height:4px;background:#1e293b;border-radius:99px;overflow:hidden;">
-              <div style="height:100%;width:${Math.min(100, (dc[0]/50)*100)}%;background:linear-gradient(90deg,#ec4899,#a855f7);"></div>
-            </div>
-          </div>
-          <div style="flex:1;background:#0f172a;border:1px solid #1e293b;border-radius:6px;padding:4px 6px;">
-            <div style="display:flex;justify-content:space-between;font-size:10px;color:#cbd5e1;margin-bottom:3px;">
-              <span>X</span><b>${dc[1]}/50</b>
-            </div>
-            <div style="height:4px;background:#1e293b;border-radius:99px;overflow:hidden;">
-              <div style="height:100%;width:${Math.min(100, (dc[1]/50)*100)}%;background:linear-gradient(90deg,#38bdf8,#6366f1);"></div>
-            </div>
-          </div>
-        </div>
-        <div class="card-actions" style="flex-direction:column;gap:5px;margin-top:8px;">
-          ${isActive
-            ? `<div style="display:flex;gap:4px;width:100%;">
-                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('open_pr',{id:'${p.id}'})">PR</button>
-                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('open_ig',{id:'${p.id}'})">IG</button>
-                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('open_x',{id:'${p.id}'})">X</button>
-                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('refresh_tab',{id:'${p.id}'})">↻</button>
-               </div>
-               <div style="display:flex;gap:4px;width:100%;">
-                 ${isFarming
-                   ? `<button class="btn-danger btn-sm" style="flex:1" onclick="post('stop_farm',{id:'${p.id}'})">■ Stop Farm</button>`
-                   : `<button class="btn-primary btn-sm" style="flex:1" onclick="post('gas_farm',{id:'${p.id}',platform:'ig'})">▶ Gas IG</button>
-                      <button class="btn-primary btn-sm" style="flex:1;background:#0284c7;" onclick="post('gas_farm',{id:'${p.id}',platform:'x'})">▶ Gas X</button>`}
-               </div>
-               <div style="display:flex;gap:4px;width:100%;">
-                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('focus_profile',{id:'${p.id}'})">Fokus</button>
-                 <button class="btn-secondary btn-sm" style="flex:1" onclick="post('check_ip',{id:'${p.id}'})">Cek IP</button>
-                 <button class="btn-danger btn-sm" style="flex:1" onclick="post('close_profile',{id:'${p.id}'})">Tutup</button>
-               </div>`
-            : `<div style="display:flex;gap:4px;width:100%;">
-                 <button class="btn-primary btn-sm" style="flex:1" onclick="post('open_profile',{id:'${p.id}'})">Buka</button>
-                 <button class="btn-secondary btn-sm" style="flex:1" onclick="openEditForm('${p.id}')">Edit</button>
-                 <button class="btn-danger btn-sm" style="flex:1" onclick="post('delete_profile',{id:'${p.id}'})">Hapus</button>
-               </div>`}
-        </div>
-      `;
-      list.appendChild(card);
-    });
-  };
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
   }
 
-  function chooseFarmPlatform(id) {
-    window.__pendingFarmId = id;
-    document.getElementById('farmModal').style.display = 'flex';
+  function findSlotForProfile(p) {
+    if (!appState.warp || !appState.warp.slots) return null;
+    if (p.proxy_type !== 'socks5') return null;
+    const h = (p.proxy_host || '').trim();
+    if (h !== '127.0.0.1' && h !== 'localhost') return null;
+    const port = parseInt(p.proxy_port, 10);
+    if (!port) return null;
+    return appState.warp.slots.find(s => s.port === port) || null;
   }
-  function startFarmWith(platform) {
-    document.getElementById('farmModal').style.display = 'none';
-    if (window.__pendingFarmId) {
-      post('gas_farm', { id: window.__pendingFarmId, platform });
+
+  function toggleWarp() {
+    if (appState.warp && appState.warp.running) {
+      post('warp_stop');
+    } else {
+      post('warp_start');
     }
   }
-  function closeFarmModal() {
-    document.getElementById('farmModal').style.display = 'none';
+
+  function toggleMenu(id, ev) {
+    ev.stopPropagation();
+    openMenuId = (openMenuId === id) ? null : id;
+    renderAll();
+  }
+
+  document.addEventListener('click', () => {
+    if (openMenuId !== null) {
+      openMenuId = null;
+      renderAll();
+    }
+  });
+
+  function handleDelete(id) {
+    if (confirmDeleteId === id) {
+      confirmDeleteId = null;
+      post('delete_profile', { id });
+    } else {
+      confirmDeleteId = id;
+      renderAll();
+      setTimeout(() => {
+        if (confirmDeleteId === id) {
+          confirmDeleteId = null;
+          renderAll();
+        }
+      }, 3000);
+    }
+  }
+
+  window.renderState = function(state) {
+    appState = state;
+    renderAll();
+  };
+
+  function renderAll() {
+    const state = appState;
+    const activeCount = (state.activeIds || []).length;
+    const badge = document.getElementById('activeBadge');
+    badge.textContent = `${activeCount} / 5 Aktif`;
+    badge.className = 'pill' + (activeCount > 0 ? ' active' : '');
+
+    document.getElementById('btnTab').className = 'btn-ghost btn-sm' + (state.layoutMode === 'tab' ? ' active' : '');
+    document.getElementById('btnGrid').className = 'btn-ghost btn-sm' + (state.layoutMode === 'grid' ? ' active' : '');
+
+    const w = state.warp || {};
+    const dot = document.getElementById('warpDot');
+    const wText = document.getElementById('warpText');
+    const wBtn = document.getElementById('warpBtn');
+    if (w.running) {
+      const okAll = w.healthy > 0 && w.healthy === w.count && w.unique_ips === w.healthy;
+      dot.className = 'dot ' + (okAll ? 'ok' : 'warn');
+      wText.textContent = `WARP: ${w.healthy}/${w.count} OK • ${w.unique_ips} IP`;
+      wBtn.textContent = 'Stop';
+      wBtn.className = 'btn-xs btn-danger';
+    } else if (w.available === false) {
+      dot.className = 'dot err';
+      wText.textContent = 'lightwarp.exe tidak ada';
+      wBtn.textContent = 'Cek';
+      wBtn.className = 'btn-xs btn-ghost';
+    } else if (w.message && w.message.indexOf('Memulai') === 0) {
+      dot.className = 'dot warn';
+      wText.textContent = 'WARP: Memulai...';
+      wBtn.textContent = 'Stop';
+      wBtn.className = 'btn-xs btn-danger';
+    } else {
+      dot.className = 'dot';
+      wText.textContent = 'WARP: Mati';
+      wBtn.textContent = 'Nyalakan';
+      wBtn.className = 'btn-xs btn-primary';
+    }
+
+    const eb = document.getElementById('errorBanner');
+    if (state.lastError) {
+      document.getElementById('errorMsg').textContent = state.lastError;
+      eb.classList.add('show');
+    } else {
+      eb.classList.remove('show');
+    }
+
+    const list = document.getElementById('profileList');
+    if (!state.profiles || state.profiles.length === 0) {
+      list.innerHTML = '<div class="empty">Belum ada akun.<br>Klik <b>+ Akun</b> untuk menambah profil.</div>';
+      return;
+    }
+
+    const activeSet = new Set(state.activeIds || []);
+    const farmingSet = new Set(state.farmingIds || []);
+    const counts = state.dailyCounts || {};
+    const tabs = state.activeTabs || {};
+
+    list.innerHTML = '';
+    state.profiles.forEach(p => {
+      const isOpen = activeSet.has(p.id);
+      const isFocused = state.focusedId === p.id;
+      const isFarming = farmingSet.has(p.id);
+      const tab = tabs[p.id] || 'pr';
+      const dc = counts[p.id] || [0, 0];
+      const igVal = Array.isArray(dc) ? (dc[0] || 0) : (dc.ig || 0);
+      const xVal = Array.isArray(dc) ? (dc[1] || 0) : (dc.x || 0);
+      const igPct = Math.min(100, Math.round((igVal / 50) * 100));
+      const xPct = Math.min(100, Math.round((xVal / 50) * 100));
+
+      const slot = findSlotForProfile(p);
+      let ipLabel = 'Direct (WiFi Asli)';
+      let ipClass = '';
+      if (p.proxy_type !== 'none') {
+        if (slot) {
+          if (slot.healthy && !slot.duplicate && slot.exit_ip) {
+            ipLabel = `${slot.port} • ${slot.exit_ip}`;
+            ipClass = 'ok';
+          } else if (slot.duplicate) {
+            ipLabel = `${slot.port} • IP Kembar (${slot.exit_ip})`;
+            ipClass = 'err';
+          } else {
+            ipLabel = `${slot.port} • Tunnel Mati`;
+            ipClass = 'err';
+          }
+        } else {
+          ipLabel = `${p.proxy_type.toUpperCase()} • ${p.proxy_host}:${p.proxy_port}`;
+          ipClass = 'ok';
+        }
+      }
+
+      const card = document.createElement('div');
+      card.className = 'card' + (isOpen ? ' open' : '') + (isFocused ? ' focused' : '');
+
+      const statusBadge = isFarming
+        ? '<span class="status-badge farming">Farming</span>'
+        : (isOpen ? '<span class="status-badge open">Aktif</span>' : '<span class="status-badge">Idle</span>');
+
+      card.innerHTML = `
+        <div class="card-head">
+          <div class="card-title-wrap">
+            <span class="dot ${isOpen ? 'ok' : ''}"></span>
+            <span class="card-name">${escapeHtml(p.name)}</span>
+          </div>
+          ${statusBadge}
+        </div>
+
+        <div class="ip-line">
+          <span class="ip-text ${ipClass}">${escapeHtml(ipLabel)}</span>
+          ${isOpen ? `<button class="btn-xs btn-ghost" onclick="post('check_ip',{id:'${p.id}'})">Cek IP</button>` : ''}
+          ${(slot && slot.duplicate) ? `<button class="btn-xs btn-primary" onclick="post('rotate_ip',{id:'${p.id}'})" title="Minta IP baru untuk akun ini">Ganti IP</button>` : ''}
+        </div>
+
+        <div class="prog-row">
+          <div class="prog-item">
+            <div class="prog-label"><span>IG</span><span>${igVal}/50</span></div>
+            <div class="prog-track"><div class="prog-fill ig" style="width:${igPct}%"></div></div>
+          </div>
+          <div class="prog-item">
+            <div class="prog-label"><span>X</span><span>${xVal}/50</span></div>
+            <div class="prog-track"><div class="prog-fill x" style="width:${xPct}%"></div></div>
+          </div>
+        </div>
+
+        ${isOpen ? `
+          <div class="seg">
+            <button class="${tab==='pr'?'active':''}" onclick="post('open_pr',{id:'${p.id}'})">PR</button>
+            <button class="${tab==='ig'?'active':''}" onclick="post('open_ig',{id:'${p.id}'})">IG</button>
+            <button class="${tab==='x'?'active':''}" onclick="post('open_x',{id:'${p.id}'})">X</button>
+            <button class="refresh-btn" title="Refresh Tab" onclick="post('refresh_tab',{id:'${p.id}'})">↻</button>
+          </div>
+          <div class="act-row">
+            ${isFarming
+              ? `<button class="btn-danger btn-sm" style="flex:1" onclick="post('stop_farm',{id:'${p.id}'})">⏹ Stop</button>`
+              : `<button class="btn-green btn-sm" style="flex:1" onclick="post('gas_farm',{id:'${p.id}',platform:'ig'})">▶ Gas IG</button>
+                 <button class="btn-primary btn-sm" style="flex:1" onclick="post('gas_farm',{id:'${p.id}',platform:'x'})">▶ Gas X</button>`
+            }
+            <div class="menu-wrap">
+              <button class="btn-ghost btn-sm" onclick="toggleMenu('${p.id}', event)">⋯</button>
+              <div class="menu-pop ${openMenuId===p.id?'open':''}" onclick="event.stopPropagation()">
+                <button onclick="openMenuId=null;post('focus_profile',{id:'${p.id}'})">Fokus Window</button>
+                <button onclick="openMenuId=null;openEditForm('${p.id}')">Edit Proxy / Akun</button>
+                <button class="danger" onclick="openMenuId=null;post('close_profile',{id:'${p.id}'})">Tutup Akun</button>
+              </div>
+            </div>
+          </div>
+        ` : `
+          <div class="act-row">
+            <button class="btn-primary btn-sm" style="flex:1" onclick="post('open_profile',{id:'${p.id}'})">Buka</button>
+            <button class="btn-ghost btn-sm" onclick="openEditForm('${p.id}')">Edit</button>
+            <button class="btn-danger btn-sm" onclick="handleDelete('${p.id}')">${confirmDeleteId===p.id?'Yakin?':'Hapus'}</button>
+          </div>
+        `}
+      `;
+      list.appendChild(card);
+    });
   }
 
   function setLayout(mode) { post('set_layout', { layout: mode }); }
@@ -332,22 +708,87 @@
     const url = document.getElementById('urlBar').value.trim();
     if (url) post('navigate_url', { url });
   }
-  let editingProfileId = null;
+
+  function usedWarpPorts() {
+    const used = new Set();
+    (appState.profiles || []).forEach(p => {
+      if (p.proxy_type === 'socks5' && (p.proxy_host === '127.0.0.1' || p.proxy_host === 'localhost') && p.proxy_port) {
+        used.add(String(p.proxy_port));
+      }
+    });
+    return used;
+  }
+
+  function nextFreePort() {
+    const used = usedWarpPorts();
+    const slots = (appState.warp && appState.warp.slots) || [];
+    for (const s of slots) { if (!used.has(String(s.port))) return s.port; }
+    for (let p = 40001; p <= 40050; p++) { if (!used.has(String(p))) return p; }
+    return null;
+  }
+
+  function applyAutoProxy() {
+    const port = nextFreePort();
+    document.getElementById('fProxyType').value = 'socks5';
+    document.getElementById('fHost').value = '127.0.0.1';
+    document.getElementById('fPort').value = port ? String(port) : '';
+    document.getElementById('fProxyType').disabled = true;
+    document.getElementById('fHost').disabled = true;
+    document.getElementById('fPort').disabled = true;
+  }
+
+  function onAutoProxyToggle() {
+    const on = document.getElementById('fAutoProxy').checked;
+    document.getElementById('fProxyType').disabled = on;
+    document.getElementById('fHost').disabled = on;
+    document.getElementById('fPort').disabled = on;
+    if (on) applyAutoProxy();
+    toggleProxyFields();
+  }
+
+  function renderQuickSlots() {
+    const box = document.getElementById('warpQuickSlots');
+    const slots = (appState.warp && appState.warp.slots) || [];
+    const used = usedWarpPorts();
+    const autoPort = nextFreePort();
+    if (slots.length === 0) {
+      box.innerHTML = '';
+      return;
+    }
+    box.innerHTML = slots.map((s, idx) => {
+      const taken = used.has(String(s.port));
+      const isAuto = String(s.port) === String(autoPort);
+      return `<button type="button" class="btn-xs btn-ghost" ${taken ? 'disabled' : ''} onclick="pickSlot(${s.port})" title="${taken ? 'Sudah dipakai akun lain' : 'Pilih slot ini'}">Slot ${idx+1} (${s.port})${taken ? ' • dipakai' : (isAuto ? ' • auto' : '')}</button>`;
+    }).join('');
+  }
+
+  function pickSlot(port) {
+    document.getElementById('fAutoProxy').checked = false;
+    document.getElementById('fProxyType').disabled = false;
+    document.getElementById('fHost').disabled = false;
+    document.getElementById('fPort').disabled = false;
+    document.getElementById('fProxyType').value = 'socks5';
+    document.getElementById('fHost').value = '127.0.0.1';
+    document.getElementById('fPort').value = String(port);
+    document.getElementById('fUser').value = '';
+    document.getElementById('fPass').value = '';
+    toggleProxyFields();
+  }
 
   function openForm() {
     editingProfileId = null;
-    document.querySelector('#formModal h3').textContent = 'Tambah Profil Akun';
+    document.getElementById('formTitle').textContent = 'Tambah Profil Akun';
     document.getElementById('fName').value = '';
     document.getElementById('fUrl').value = 'https://pr.social/login';
-    document.getElementById('fProxyType').value = 'none';
-    document.getElementById('fHost').value = '';
-    document.getElementById('fPort').value = '';
     document.getElementById('fUser').value = '';
     document.getElementById('fPass').value = '';
     document.getElementById('fUa').value = 'win';
     document.getElementById('fTimezone').value = '';
     document.getElementById('fLocale').value = '';
+    document.getElementById('fAutoProxy').checked = true;
+    applyAutoProxy();
     toggleProxyFields();
+    renderQuickSlots();
     document.getElementById('formModal').classList.add('open');
   }
 
@@ -355,7 +796,11 @@
     const p = (appState.profiles || []).find(x => x.id === id);
     if (!p) return;
     editingProfileId = id;
-    document.querySelector('#formModal h3').textContent = 'Edit Profil Akun';
+    document.getElementById('formTitle').textContent = 'Edit Profil Akun';
+    document.getElementById('fAutoProxy').checked = false;
+    document.getElementById('fProxyType').disabled = false;
+    document.getElementById('fHost').disabled = false;
+    document.getElementById('fPort').disabled = false;
     document.getElementById('fName').value = p.name || '';
     document.getElementById('fUrl').value = p.start_url || 'https://pr.social/login';
     document.getElementById('fProxyType').value = p.proxy_type || 'none';
@@ -370,6 +815,7 @@
     document.getElementById('fTimezone').value = p.timezone || '';
     document.getElementById('fLocale').value = p.locale || '';
     toggleProxyFields();
+    renderQuickSlots();
     document.getElementById('formModal').classList.add('open');
   }
 
@@ -391,22 +837,17 @@
     const timezone = document.getElementById('fTimezone').value;
     const locale = document.getElementById('fLocale').value;
 
+    const auto_proxy = document.getElementById('fAutoProxy').checked;
+
     if (editingProfileId) {
       post('edit_profile', { id: editingProfileId, name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale });
     } else {
-      post('add_profile', { name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale });
+      post('add_profile', { name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale, auto_proxy });
     }
     editingProfileId = null;
-    document.getElementById('fName').value = '';
-    document.getElementById('fUrl').value = 'https://pr.social/login';
-    document.getElementById('fHost').value = '';
-    document.getElementById('fPort').value = '';
-    document.getElementById('fUser').value = '';
-    document.getElementById('fPass').value = '';
     closeForm();
   }
 
-  // Request initial state when loaded
   window.addEventListener('DOMContentLoaded', () => post('init'));
 </script>
 </body>

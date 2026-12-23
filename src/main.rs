@@ -1,7 +1,9 @@
 mod antidetect;
+mod lightwarp;
 mod profile;
 mod proxy_bridge;
 
+use lightwarp::{LightWarpManager, WarpStatus};
 use profile::{default_user_agent, load_profiles, save_profiles, Profile};
 use proxy_bridge::ProxyBridge;
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,7 @@ struct IpcMessage {
     platform: Option<String>,
     timezone: Option<String>,
     locale: Option<String>,
+    auto_proxy: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -59,6 +62,7 @@ struct DailyCounts {
 enum UserEvent {
     Ipc(IpcMessage),
     IgPageLoaded(String),
+    WarpTick(WarpStatus),
 }
 
 #[derive(Serialize)]
@@ -68,11 +72,17 @@ struct UiState<'a> {
     active_ids: Vec<String>,
     #[serde(rename = "farmingIds")]
     farming_ids: Vec<String>,
+    #[serde(rename = "activeTabs")]
+    active_tabs: HashMap<String, String>,
     #[serde(rename = "dailyCounts")]
     daily_counts: HashMap<String, (u32, u32)>,
+    #[serde(rename = "layoutMode")]
     layout: &'a str,
     #[serde(rename = "focusedId")]
     focused_id: Option<&'a str>,
+    warp: &'a WarpStatus,
+    #[serde(rename = "lastError")]
+    last_error: Option<&'a str>,
 }
 
 struct AccountInstance {
@@ -122,6 +132,35 @@ fn main() -> wry::Result<()> {
     let mut active_order: Vec<String> = Vec::new();
     let mut layout_mode = String::from("grid"); // "grid" | "tab"
     let mut focused_id: Option<String> = None;
+    let mut lw_manager = LightWarpManager::new();
+    let mut warp_status = lw_manager.status();
+    let mut last_error: Option<String> = None;
+
+    // Auto-start LightWarp sidecar jika binary tersedia dan ada profil yang pakai port 40001+
+    let warp_profile_count = profiles
+        .iter()
+        .filter(|p| {
+            p.proxy_type == "socks5"
+                && (p.proxy_host.trim() == "127.0.0.1" || p.proxy_host.trim() == "localhost")
+                && p.proxy_port
+                    .trim()
+                    .parse::<u16>()
+                    .map(|pt| (40001..=40100).contains(&pt))
+                    .unwrap_or(false)
+        })
+        .count();
+    if LightWarpManager::is_available() && warp_profile_count > 0 {
+        let _ = lw_manager.ensure_started(warp_profile_count.max(2));
+        warp_status = lw_manager.status();
+    }
+
+    // Background poller ringan tiap 3 detik untuk update status & IP LightWarp ke UI
+    let warp_proxy = proxy.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let st = lightwarp::poll_api_status();
+        let _ = warp_proxy.send_event(UserEvent::WarpTick(st));
+    });
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -135,6 +174,7 @@ fn main() -> wry::Result<()> {
                 // dan cookie/sesi tiap profil sempat tersimpan ke disk.
                 instances.clear();
                 active_order.clear();
+                lw_manager.stop();
                 *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent {
@@ -157,7 +197,26 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 match msg.action.as_str() {
                     "init" => {
-                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                    }
+                    "warp_start" => {
+                        let need = profiles.len().max(2);
+                        match lw_manager.ensure_started(need) {
+                            Ok(()) => last_error = None,
+                            Err(e) => last_error = Some(e),
+                        }
+                        warp_status = lw_manager.status();
+                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                    }
+                    "warp_stop" => {
+                        lw_manager.stop();
+                        warp_status = lw_manager.status();
+                        last_error = None;
+                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                    }
+                    "dismiss_error" => {
+                        last_error = None;
+                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                     }
                     "add_profile" => {
                         let id = format!(
@@ -173,12 +232,27 @@ fn main() -> wry::Result<()> {
                             Some("mac") => default_user_agent(4),
                             _ => default_user_agent(0),
                         };
+                        // Auto-assign proxy LightWarp: pakai slot berikutnya yang belum terpakai.
+                        let mut p_type = msg.proxy_type.clone().unwrap_or_else(|| "none".to_string());
+                        let mut p_host = msg.proxy_host.clone().unwrap_or_default().trim().to_string();
+                        let mut p_port = msg.proxy_port.clone().unwrap_or_default().trim().to_string();
+                        if msg.auto_proxy.unwrap_or(false)
+                            || p_type.is_empty()
+                            || (p_type == "none" && p_host.is_empty() && p_port.is_empty())
+                        {
+                            warp_status = lw_manager.status();
+                            if let Some(free_port) = lightwarp::next_free_port(&profiles, &warp_status) {
+                                p_type = "socks5".to_string();
+                                p_host = "127.0.0.1".to_string();
+                                p_port = free_port.to_string();
+                            }
+                        }
                         let new_p = Profile {
                             id,
                             name: msg.name.unwrap_or_else(|| "Akun IG".to_string()),
-                            proxy_type: msg.proxy_type.unwrap_or_else(|| "none".to_string()),
-                            proxy_host: msg.proxy_host.unwrap_or_default(),
-                            proxy_port: msg.proxy_port.unwrap_or_default(),
+                            proxy_type: p_type,
+                            proxy_host: p_host,
+                            proxy_port: p_port,
                             proxy_user: msg.proxy_user.unwrap_or_default(),
                             proxy_pass: msg.proxy_pass.unwrap_or_default(),
                             user_agent: ua,
@@ -191,36 +265,77 @@ fn main() -> wry::Result<()> {
                             };
                         profiles.push(new_p);
                         save_profiles(&profiles);
-                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                        // Pastikan jumlah tunnel LightWarp cukup untuk semua akun.
+                        if lw_manager.status().running && profiles.len() > warp_status.count {
+                            let need = profiles.len();
+                            if lw_manager.ensure_started(need).is_ok() {
+                                warp_status = lw_manager.status();
+                            }
+                        }
+                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                     }
                     "edit_profile" => {
                         if let Some(id) = msg.id {
-                            if !instances.contains_key(&id) {
-                                if let Some(prof) = profiles.iter_mut().find(|p| p.id == id) {
-                                    if let Some(name) = msg.name.filter(|s| !s.trim().is_empty()) {
-                                        prof.name = name.trim().to_string();
-                                    }
-                                    if let Some(url) = msg.start_url.filter(|s| !s.trim().is_empty()) {
-                                        prof.start_url = url.trim().to_string();
-                                    }
-                                    if let Some(pt) = msg.proxy_type {
-                                        prof.proxy_type = pt;
-                                    }
-                                    prof.proxy_host = msg.proxy_host.unwrap_or_default().trim().to_string();
-                                    prof.proxy_port = msg.proxy_port.unwrap_or_default().trim().to_string();
-                                    prof.proxy_user = msg.proxy_user.unwrap_or_default().trim().to_string();
-                                    prof.proxy_pass = msg.proxy_pass.unwrap_or_default();
-                                    prof.user_agent = match msg.ua_preset.as_deref() {
-                                        Some("android") => default_user_agent(2),
-                                        Some("iphone") => default_user_agent(3),
-                                        Some("mac") => default_user_agent(4),
-                                        _ => default_user_agent(0),
-                                    };
-                                    prof.timezone = msg.timezone.unwrap_or_default().trim().to_string();
-                                    prof.locale = msg.locale.unwrap_or_default().trim().to_string();
-                                    save_profiles(&profiles);
-                                    push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                            let was_open = instances.contains_key(&id);
+                            if let Some(prof) = profiles.iter_mut().find(|p| p.id == id) {
+                                if let Some(name) = msg.name.filter(|s| !s.trim().is_empty()) {
+                                    prof.name = name.trim().to_string();
                                 }
+                                if let Some(url) = msg.start_url.filter(|s| !s.trim().is_empty()) {
+                                    prof.start_url = url.trim().to_string();
+                                }
+                                if let Some(pt) = msg.proxy_type {
+                                    prof.proxy_type = pt;
+                                }
+                                prof.proxy_host = msg.proxy_host.unwrap_or_default().trim().to_string();
+                                prof.proxy_port = msg.proxy_port.unwrap_or_default().trim().to_string();
+                                prof.proxy_user = msg.proxy_user.unwrap_or_default().trim().to_string();
+                                prof.proxy_pass = msg.proxy_pass.unwrap_or_default();
+                                prof.user_agent = match msg.ua_preset.as_deref() {
+                                    Some("android") => default_user_agent(2),
+                                    Some("iphone") => default_user_agent(3),
+                                    Some("mac") => default_user_agent(4),
+                                    _ => default_user_agent(0),
+                                };
+                                prof.timezone = msg.timezone.unwrap_or_default().trim().to_string();
+                                prof.locale = msg.locale.unwrap_or_default().trim().to_string();
+                                let updated_prof = prof.clone();
+                                save_profiles(&profiles);
+
+                                if was_open {
+                                    instances.remove(&id);
+                                    warp_status = lw_manager.status();
+                                    if let Err(err_msg) = lightwarp::verify_profile_tunnel(
+                                        &updated_prof.proxy_type,
+                                        &updated_prof.proxy_host,
+                                        &updated_prof.proxy_port,
+                                        &warp_status,
+                                    ) {
+                                        last_error = Some(err_msg);
+                                        active_order.retain(|x| x != &id);
+                                        if focused_id.as_deref() == Some(id.as_str()) {
+                                            focused_id = active_order.last().cloned();
+                                        }
+                                        relayout_webviews(&window, &instances, &active_order, &layout_mode, focused_id.as_deref());
+                                    } else if let Ok(inst) = spawn_account_webview(&window, &updated_prof, &proxy) {
+                                        last_error = None;
+                                        instances.insert(id.clone(), inst);
+                                        relayout_webviews(
+                                            &window,
+                                            &instances,
+                                            &active_order,
+                                            &layout_mode,
+                                            focused_id.as_deref(),
+                                        );
+                                    } else {
+                                        active_order.retain(|x| x != &id);
+                                        if focused_id.as_deref() == Some(id.as_str()) {
+                                            focused_id = active_order.last().cloned();
+                                        }
+                                    }
+                                }
+
+                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -229,7 +344,7 @@ fn main() -> wry::Result<()> {
                             if !instances.contains_key(&id) {
                                 profiles.retain(|p| p.id != id);
                                 save_profiles(&profiles);
-                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -237,7 +352,17 @@ fn main() -> wry::Result<()> {
                         if let Some(id) = msg.id {
                             if !instances.contains_key(&id) && active_order.len() < MAX_ACTIVE_WINDOWS {
                                 if let Some(prof) = profiles.iter().find(|p| p.id == id) {
-                                    if let Ok(inst) = spawn_account_webview(&window, prof, &proxy) {
+                                    warp_status = lw_manager.status();
+                                    if let Err(err_msg) = lightwarp::verify_profile_tunnel(
+                                        &prof.proxy_type,
+                                        &prof.proxy_host,
+                                        &prof.proxy_port,
+                                        &warp_status,
+                                    ) {
+                                        last_error = Some(err_msg);
+                                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                    } else if let Ok(inst) = spawn_account_webview(&window, prof, &proxy) {
+                                        last_error = None;
                                         instances.insert(id.clone(), inst);
                                         active_order.push(id.clone());
                                         focused_id = Some(id);
@@ -248,7 +373,7 @@ fn main() -> wry::Result<()> {
                                             &layout_mode,
                                             focused_id.as_deref(),
                                         );
-                                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                                     }
                                 }
                             }
@@ -268,7 +393,7 @@ fn main() -> wry::Result<()> {
                                 &layout_mode,
                                 focused_id.as_deref(),
                             );
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "focus_profile" => {
@@ -284,7 +409,7 @@ fn main() -> wry::Result<()> {
                                         focused_id.as_deref(),
                                     );
                                 }
-                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -298,7 +423,7 @@ fn main() -> wry::Result<()> {
                                 &layout_mode,
                                 focused_id.as_deref(),
                             );
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "open_pr" => {
@@ -312,6 +437,7 @@ fn main() -> wry::Result<()> {
                                     &layout_mode,
                                     focused_id.as_deref(),
                                 );
+                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -342,39 +468,41 @@ fn main() -> wry::Result<()> {
                                     &layout_mode,
                                     focused_id.as_deref(),
                                 );
-                                }
-                                }
-                                }
-                                "open_x" => {
-                                    if let Some(id) = msg.id {
-                                        if let Some(inst) = instances.get_mut(&id) {
-                                            if inst.x_webview.is_none() {
-                                                if let Ok(x_wv) = spawn_child_webview(
-                                                    &window,
-                                                    &mut inst.context,
-                                                    "https://x.com/",
-                                                    &inst.user_agent,
-                                                    &inst.init_script,
-                                                    &inst.timezone,
-                                                    &inst.locale,
-                                                    inst.proxy_cfg.clone(),
-                                                    Some(proxy.clone()),
-                                                    None,
-                                                ) {
-                                                    inst.x_webview = Some(x_wv);
-                                                }
-                                            }
-                                            inst.active_tab = "x".to_string();
-                                            relayout_webviews(
-                                                &window,
-                                                &instances,
-                                                &active_order,
-                                                &layout_mode,
-                                                focused_id.as_deref(),
-                                            );
-                                        }
+                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                            }
+                        }
+                    }
+                    "open_x" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                if inst.x_webview.is_none() {
+                                    if let Ok(x_wv) = spawn_child_webview(
+                                        &window,
+                                        &mut inst.context,
+                                        "https://x.com/",
+                                        &inst.user_agent,
+                                        &inst.init_script,
+                                        &inst.timezone,
+                                        &inst.locale,
+                                        inst.proxy_cfg.clone(),
+                                        Some(proxy.clone()),
+                                        None,
+                                    ) {
+                                        inst.x_webview = Some(x_wv);
                                     }
                                 }
+                                inst.active_tab = "x".to_string();
+                                relayout_webviews(
+                                    &window,
+                                    &instances,
+                                    &active_order,
+                                    &layout_mode,
+                                    focused_id.as_deref(),
+                                );
+                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                            }
+                        }
+                    }
                     "pr_follow_ig" => {
                         if let (Some(id), Some(ig_url)) = (msg.id, msg.ig_url) {
                             if let Some(inst) = instances.get_mut(&id) {
@@ -476,7 +604,7 @@ fn main() -> wry::Result<()> {
                                 );
                                 let _ = inst.pr_webview.evaluate_script(&script);
                             }
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             relayout_webviews(
                                 &window,
                                 &instances,
@@ -494,7 +622,7 @@ fn main() -> wry::Result<()> {
                                     "window.__multiprStopFarm && window.__multiprStopFarm();",
                                 );
                             }
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "farming_stopped" => {
@@ -502,7 +630,7 @@ fn main() -> wry::Result<()> {
                             if let Some(inst) = instances.get_mut(&id) {
                                 inst.is_farming = false;
                             }
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "sync_daily_count" => {
@@ -532,6 +660,7 @@ fn main() -> wry::Result<()> {
                             if let Ok(json) = serde_json::to_string_pretty(&map) {
                                 let _ = std::fs::write(&path, json);
                             }
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "check_ip" => {
@@ -540,6 +669,21 @@ fn main() -> wry::Result<()> {
                                 let wv = active_webview_ref(inst);
                                 let _ = wv.load_url("https://api.ipify.org?format=json");
                             }
+                        }
+                    }
+                    "rotate_ip" => {
+                        if let Some(id) = msg.id {
+                            if let Some(port) = profiles
+                                .iter()
+                                .find(|p| p.id == id)
+                                .and_then(|p| p.proxy_port.trim().parse::<u16>().ok())
+                            {
+                                if let Err(e) = lw_manager.rotate_port(port) {
+                                    last_error = Some(e);
+                                }
+                            }
+                            warp_status = lw_manager.status();
+                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "refresh_tab" => {
@@ -581,6 +725,45 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+            }
+            Event::UserEvent(UserEvent::WarpTick(_st)) => {
+                warp_status = lw_manager.status();
+                // Auto-heal IP kembar: rotasi tunnel yang kembar & belum dipakai akun aktif.
+                let busy_ports: Vec<u16> = active_order
+                    .iter()
+                    .filter_map(|id| profiles.iter().find(|p| &p.id == id))
+                    .filter_map(|p| p.proxy_port.trim().parse::<u16>().ok())
+                    .collect();
+                let _ = lw_manager.heal_duplicates(&warp_status, &busy_ports);
+                let mut closed_reasons = Vec::new();
+                for id in active_order.clone() {
+                    if let Some(prof) = profiles.iter().find(|p| p.id == id) {
+                        if let Err(reason) = lightwarp::verify_profile_tunnel(
+                            &prof.proxy_type,
+                            &prof.proxy_host,
+                            &prof.proxy_port,
+                            &warp_status,
+                        ) {
+                            instances.remove(&id);
+                            active_order.retain(|x| x != &id);
+                            closed_reasons.push(format!("{}: {}", prof.name, reason));
+                        }
+                    }
+                }
+                if !closed_reasons.is_empty() {
+                    if focused_id.as_deref().map(|fid| !instances.contains_key(fid)).unwrap_or(false) {
+                        focused_id = active_order.last().cloned();
+                    }
+                    relayout_webviews(
+                        &window,
+                        &instances,
+                        &active_order,
+                        &layout_mode,
+                        focused_id.as_deref(),
+                    );
+                    last_error = Some(closed_reasons.join(" | "));
+                }
+                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
             }
             _ => {}
         }
@@ -899,11 +1082,17 @@ fn push_state(
     instances: &HashMap<String, AccountInstance>,
     layout_mode: &str,
     focused_id: Option<&str>,
+    warp: &WarpStatus,
+    last_error: Option<&str>,
 ) {
     let farming_ids: Vec<String> = instances
         .iter()
         .filter(|(_, inst)| inst.is_farming)
         .map(|(id, _)| id.clone())
+        .collect();
+    let active_tabs: HashMap<String, String> = instances
+        .iter()
+        .map(|(id, inst)| (id.clone(), inst.active_tab.clone()))
         .collect();
     let daily_counts: HashMap<String, (u32, u32)> = {
         let path = profile::data_root().join("daily_follows.json");
@@ -927,9 +1116,12 @@ fn push_state(
         profiles,
         active_ids: active_order.to_vec(),
         farming_ids,
+        active_tabs,
         daily_counts,
         layout: layout_mode,
         focused_id,
+        warp,
+        last_error,
     };
     if let Ok(json) = serde_json::to_string(&state) {
         let js = format!("window.renderState && window.renderState({});", json);

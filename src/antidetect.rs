@@ -216,12 +216,14 @@ pub fn build_init_script(profile_id: &str, locale: &str, user_agent: &str) -> St
       window.__multiprFarming = false;
       window.__multiprStopped = true;
       window.__multiprBypassLimit = false;
+      window.__multiprNextTaskCount = 0;
       notifyFarmingStopped();
     }};
 
     window.__multiprGasFarm = function() {{
       if (window.__multiprFarming) return;
       window.__multiprStopped = false;
+      window.__multiprNextTaskCount = 0;
       syncDailyCountFromDashboard();
       const targetPlat = window.__multiprTargetPlatform || 'ig';
       if (getDailyCount(targetPlat) >= DAILY_FOLLOW_LIMIT && !window.__multiprBypassLimit) {{
@@ -406,6 +408,27 @@ pub fn build_init_script(profile_id: &str, locale: &str, user_agent: &str) -> St
 
           // STATE A: Task full / taken ("Next task" button visible) -> click Next task
           if (nextBtn) {{
+            window.__multiprNextTaskCount = (window.__multiprNextTaskCount || 0) + 1;
+            
+            // Stuck detection: kalau sudah 7× "Next task" berturut-turut → refresh halaman
+            if (window.__multiprNextTaskCount >= 7) {{
+              window.__multiprFarming = false;
+              window.__multiprNextTaskCount = 0;
+              const currentPath = window.location.pathname;
+              if (currentPath.includes('/tasks')) {{
+                window.location.reload();
+              }} else {{
+                window.location.href = '/tasks';
+              }}
+              // Setelah refresh, auto-restart farming dengan delay 4 detik
+              setTimeout(() => {{
+                if (window.__multiprGasFarm && !window.__multiprStopped) {{
+                  window.__multiprGasFarm();
+                }}
+              }}, 4000);
+              return;
+            }}
+            
             busy = true;
             setTimeout(() => {{
               sendTrustedClick(nextBtn, 'pr');
@@ -420,6 +443,7 @@ pub fn build_init_script(profile_id: &str, locale: &str, user_agent: &str) -> St
             const igUrl = extractIgUrlFromModal();
             if (igUrl) {{
               window.__multiprFarming = false;
+              window.__multiprNextTaskCount = 0; // Reset counter, dapat tugas baru!
               incrementDailyCount('ig');
               setTimeout(() => {{
                 if (window.ipc && window.ipc.postMessage) {{
@@ -436,6 +460,7 @@ pub fn build_init_script(profile_id: &str, locale: &str, user_agent: &str) -> St
 
           // STATE C: Task preview modal with "Start" button -> click Start
           if (startBtn) {{
+            window.__multiprNextTaskCount = 0; // Reset counter, dapat tugas baru!
             busy = true;
             setTimeout(() => {{
               sendTrustedClick(startBtn, 'pr');
@@ -453,6 +478,7 @@ pub fn build_init_script(profile_id: &str, locale: &str, user_agent: &str) -> St
         // STATE D: No modal open -> find top task card on /tasks list & click it
         const taskEl = findTopTask();
         if (taskEl) {{
+          window.__multiprNextTaskCount = 0; // Reset counter, ada task card ditemukan!
           busy = true;
           taskEl.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
           setTimeout(() => {{
@@ -460,6 +486,24 @@ pub fn build_init_script(profile_id: &str, locale: &str, user_agent: &str) -> St
             busy = false;
             setTimeout(tick, randBetween(900, 1600));
           }}, randBetween(700, 1400));
+          return;
+        }}
+
+        // STATE E: Tidak ada modal & tidak ada task card → stuck, coba refresh setelah beberapa detik
+        if (steps > 8) {{
+          window.__multiprFarming = false;
+          const currentPath = window.location.pathname;
+          if (currentPath.includes('/tasks')) {{
+            window.location.reload();
+          }} else {{
+            window.location.href = '/tasks';
+          }}
+          // Auto-restart farming setelah refresh
+          setTimeout(() => {{
+            if (window.__multiprGasFarm && !window.__multiprStopped) {{
+              window.__multiprGasFarm();
+            }}
+          }}, 4000);
           return;
         }}
 
