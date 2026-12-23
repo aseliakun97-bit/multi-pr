@@ -17,7 +17,7 @@ use windows_core::HSTRING;
 use wry::{
     dpi::{LogicalPosition as WryPos, LogicalSize as WrySize},
     PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder,
-    WebViewExtWindows,
+    WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
 const SIDEBAR_WIDTH: f64 = 270.0;
@@ -43,6 +43,8 @@ struct IpcMessage {
     y: Option<f64>,
     count: Option<u32>,
     platform: Option<String>,
+    timezone: Option<String>,
+    locale: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -83,6 +85,8 @@ struct AccountInstance {
     is_farming: bool,
     init_script: String,
     user_agent: String,
+    timezone: String,
+    locale: String,
     proxy_cfg: Option<ProxyConfig>,
     _proxy_bridge: Option<ProxyBridge>,
 }
@@ -182,10 +186,43 @@ fn main() -> wry::Result<()> {
                                 .start_url
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or_else(|| "https://pr.social/login".to_string()),
+                            timezone: msg.timezone.unwrap_or_default().trim().to_string(),
+                            locale: msg.locale.unwrap_or_default().trim().to_string(),
                             };
                         profiles.push(new_p);
                         save_profiles(&profiles);
                         push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                    }
+                    "edit_profile" => {
+                        if let Some(id) = msg.id {
+                            if !instances.contains_key(&id) {
+                                if let Some(prof) = profiles.iter_mut().find(|p| p.id == id) {
+                                    if let Some(name) = msg.name.filter(|s| !s.trim().is_empty()) {
+                                        prof.name = name.trim().to_string();
+                                    }
+                                    if let Some(url) = msg.start_url.filter(|s| !s.trim().is_empty()) {
+                                        prof.start_url = url.trim().to_string();
+                                    }
+                                    if let Some(pt) = msg.proxy_type {
+                                        prof.proxy_type = pt;
+                                    }
+                                    prof.proxy_host = msg.proxy_host.unwrap_or_default().trim().to_string();
+                                    prof.proxy_port = msg.proxy_port.unwrap_or_default().trim().to_string();
+                                    prof.proxy_user = msg.proxy_user.unwrap_or_default().trim().to_string();
+                                    prof.proxy_pass = msg.proxy_pass.unwrap_or_default();
+                                    prof.user_agent = match msg.ua_preset.as_deref() {
+                                        Some("android") => default_user_agent(2),
+                                        Some("iphone") => default_user_agent(3),
+                                        Some("mac") => default_user_agent(4),
+                                        _ => default_user_agent(0),
+                                    };
+                                    prof.timezone = msg.timezone.unwrap_or_default().trim().to_string();
+                                    prof.locale = msg.locale.unwrap_or_default().trim().to_string();
+                                    save_profiles(&profiles);
+                                    push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref());
+                                }
+                            }
+                        }
                     }
                     "delete_profile" => {
                         if let Some(id) = msg.id {
@@ -288,6 +325,8 @@ fn main() -> wry::Result<()> {
                                         "https://www.instagram.com/",
                                         &inst.user_agent,
                                         &inst.init_script,
+                                        &inst.timezone,
+                                        &inst.locale,
                                         inst.proxy_cfg.clone(),
                                         Some(proxy.clone()),
                                         Some((id.clone(), proxy.clone())),
@@ -316,6 +355,8 @@ fn main() -> wry::Result<()> {
                                                     "https://x.com/",
                                                     &inst.user_agent,
                                                     &inst.init_script,
+                                                    &inst.timezone,
+                                                    &inst.locale,
                                                     inst.proxy_cfg.clone(),
                                                     Some(proxy.clone()),
                                                     None,
@@ -347,6 +388,8 @@ fn main() -> wry::Result<()> {
                                     &ig_url,
                                     &inst.user_agent,
                                     &inst.init_script,
+                                    &inst.timezone,
+                                    &inst.locale,
                                     inst.proxy_cfg.clone(),
                                     Some(proxy.clone()),
                                     Some((id.clone(), proxy.clone())),
@@ -588,12 +631,36 @@ fn dispatch_cdp_click(webview: &WebView, x: f64, y: f64) {
     }
 }
 
+fn apply_cdp_emulation(webview: &WebView, timezone: &str, locale: &str) {
+    let core = webview.webview();
+    let tz = timezone.trim();
+    if !tz.is_empty() {
+        let method = HSTRING::from("Emulation.setTimezoneOverride");
+        let params = HSTRING::from(serde_json::json!({ "timezoneId": tz }).to_string());
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = core.CallDevToolsProtocolMethod(&method, &params, &handler);
+        }
+    }
+    let loc = locale.trim();
+    if !loc.is_empty() {
+        let method = HSTRING::from("Emulation.setLocaleOverride");
+        let params = HSTRING::from(serde_json::json!({ "locale": loc }).to_string());
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = core.CallDevToolsProtocolMethod(&method, &params, &handler);
+        }
+    }
+}
+
 fn spawn_child_webview(
     window: &tao::window::Window,
     context: &mut WebContext,
     url: &str,
     user_agent: &str,
     init_script: &str,
+    timezone: &str,
+    locale: &str,
     proxy_cfg: Option<ProxyConfig>,
     ipc_proxy: Option<EventLoopProxy<UserEvent>>,
     ig_page_load: Option<(String, EventLoopProxy<UserEvent>)>,
@@ -607,6 +674,26 @@ fn spawn_child_webview(
             position: WryPos::new(SIDEBAR_WIDTH, 0.0).into(),
             size: WrySize::new(400.0, 600.0).into(),
         });
+
+    let mut browser_args = String::from(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+         --enforce-webrtc-ip-permission-check",
+    );
+    if !locale.trim().is_empty() {
+        browser_args.push_str(&format!(" --lang={}", locale.trim()));
+    }
+    if let Some(ref cfg) = proxy_cfg {
+        match cfg {
+            ProxyConfig::Http(ep) => {
+                browser_args.push_str(&format!(" --proxy-server=http://{}:{}", ep.host, ep.port));
+            }
+            ProxyConfig::Socks5(ep) => {
+                browser_args.push_str(&format!(" --proxy-server=socks5://{}:{}", ep.host, ep.port));
+            }
+        }
+    }
+    builder = builder.with_additional_browser_args(browser_args);
 
     if let Some(cfg) = proxy_cfg {
         builder = builder.with_proxy_config(cfg);
@@ -634,7 +721,9 @@ fn spawn_child_webview(
         });
     }
 
-    builder.build_as_child(window)
+    let wv = builder.build_as_child(window)?;
+    apply_cdp_emulation(&wv, timezone, locale);
+    Ok(wv)
 }
 
 fn spawn_account_webview(
@@ -643,7 +732,7 @@ fn spawn_account_webview(
     ipc_proxy: &EventLoopProxy<UserEvent>,
 ) -> wry::Result<AccountInstance> {
     let mut context = WebContext::new(Some(prof.session_dir()));
-    let init_script = antidetect::build_init_script(&prof.id);
+    let init_script = antidetect::build_init_script(&prof.id, &prof.locale, &prof.user_agent);
 
     let mut proxy_bridge: Option<ProxyBridge> = None;
     let mut proxy_cfg: Option<ProxyConfig> = None;
@@ -688,6 +777,8 @@ fn spawn_account_webview(
         &prof.start_url,
         &prof.user_agent,
         &init_script,
+        &prof.timezone,
+        &prof.locale,
         proxy_cfg.clone(),
         Some(ipc_proxy.clone()),
         None,
@@ -703,6 +794,8 @@ fn spawn_account_webview(
         is_farming: false,
         init_script,
         user_agent: prof.user_agent.clone(),
+        timezone: prof.timezone.clone(),
+        locale: prof.locale.clone(),
         proxy_cfg,
         _proxy_bridge: proxy_bridge,
     })

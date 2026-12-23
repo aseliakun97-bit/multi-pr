@@ -173,6 +173,35 @@
         <option value="mac">macOS Chrome (Desktop)</option>
       </select>
     </div>
+    <div class="row">
+      <div>
+        <label>Timezone (Cocokkan dgn Proxy)</label>
+        <select id="fTimezone">
+          <option value="">Auto (Ikut OS)</option>
+          <option value="Asia/Jakarta">WIB (Asia/Jakarta)</option>
+          <option value="Asia/Makassar">WITA (Asia/Makassar)</option>
+          <option value="Asia/Kuala_Lumpur">MY (Asia/Kuala_Lumpur)</option>
+          <option value="Asia/Singapore">SG (Asia/Singapore)</option>
+          <option value="America/New_York">US East (New York)</option>
+          <option value="America/Los_Angeles">US West (Los Angeles)</option>
+          <option value="Europe/London">UK (London)</option>
+          <option value="Asia/Tokyo">JP (Tokyo)</option>
+        </select>
+      </div>
+      <div>
+        <label>Locale / Bahasa</label>
+        <select id="fLocale">
+          <option value="">Auto (Ikut OS)</option>
+          <option value="id-ID">id-ID (Indonesia)</option>
+          <option value="en-MY">en-MY (Malaysia EN)</option>
+          <option value="ms-MY">ms-MY (Malaysia MS)</option>
+          <option value="en-US">en-US (US English)</option>
+          <option value="en-GB">en-GB (UK English)</option>
+          <option value="en-SG">en-SG (Singapore)</option>
+          <option value="ja-JP">ja-JP (Japan)</option>
+        </select>
+      </div>
+    </div>
     <div class="row" style="margin-top:6px;">
       <button class="btn-secondary" style="flex:1" onclick="closeForm()">Batal</button>
       <button class="btn-primary" style="flex:1" onclick="saveProfile()">Simpan</button>
@@ -271,6 +300,7 @@
                </div>`
             : `<div style="display:flex;gap:4px;width:100%;">
                  <button class="btn-primary btn-sm" style="flex:1" onclick="post('open_profile',{id:'${p.id}'})">Buka</button>
+                 <button class="btn-secondary btn-sm" style="flex:1" onclick="openEditForm('${p.id}')">Edit</button>
                  <button class="btn-danger btn-sm" style="flex:1" onclick="post('delete_profile',{id:'${p.id}'})">Hapus</button>
                </div>`}
         </div>
@@ -302,7 +332,47 @@
     const url = document.getElementById('urlBar').value.trim();
     if (url) post('navigate_url', { url });
   }
-  function openForm() { document.getElementById('formModal').classList.add('open'); }
+  let editingProfileId = null;
+
+  function openForm() {
+    editingProfileId = null;
+    document.querySelector('#formModal h3').textContent = 'Tambah Profil Akun';
+    document.getElementById('fName').value = '';
+    document.getElementById('fUrl').value = 'https://pr.social/login';
+    document.getElementById('fProxyType').value = 'none';
+    document.getElementById('fHost').value = '';
+    document.getElementById('fPort').value = '';
+    document.getElementById('fUser').value = '';
+    document.getElementById('fPass').value = '';
+    document.getElementById('fUa').value = 'win';
+    document.getElementById('fTimezone').value = '';
+    document.getElementById('fLocale').value = '';
+    toggleProxyFields();
+    document.getElementById('formModal').classList.add('open');
+  }
+
+  function openEditForm(id) {
+    const p = (appState.profiles || []).find(x => x.id === id);
+    if (!p) return;
+    editingProfileId = id;
+    document.querySelector('#formModal h3').textContent = 'Edit Profil Akun';
+    document.getElementById('fName').value = p.name || '';
+    document.getElementById('fUrl').value = p.start_url || 'https://pr.social/login';
+    document.getElementById('fProxyType').value = p.proxy_type || 'none';
+    document.getElementById('fHost').value = p.proxy_host || '';
+    document.getElementById('fPort').value = p.proxy_port || '';
+    document.getElementById('fUser').value = p.proxy_user || '';
+    document.getElementById('fPass').value = p.proxy_pass || '';
+    const ua = p.user_agent || '';
+    document.getElementById('fUa').value = ua.includes('Android') ? 'android'
+      : ua.includes('iPhone') ? 'iphone'
+      : ua.includes('Macintosh') ? 'mac' : 'win';
+    document.getElementById('fTimezone').value = p.timezone || '';
+    document.getElementById('fLocale').value = p.locale || '';
+    toggleProxyFields();
+    document.getElementById('formModal').classList.add('open');
+  }
+
   function closeForm() { document.getElementById('formModal').classList.remove('open'); }
   function toggleProxyFields() {
     const t = document.getElementById('fProxyType').value;
@@ -318,8 +388,15 @@
     const proxy_user = document.getElementById('fUser').value.trim();
     const proxy_pass = document.getElementById('fPass').value;
     const ua_preset = document.getElementById('fUa').value;
+    const timezone = document.getElementById('fTimezone').value;
+    const locale = document.getElementById('fLocale').value;
 
-    post('add_profile', { name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset });
+    if (editingProfileId) {
+      post('edit_profile', { id: editingProfileId, name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale });
+    } else {
+      post('add_profile', { name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale });
+    }
+    editingProfileId = null;
     document.getElementById('fName').value = '';
     document.getElementById('fUrl').value = 'https://pr.social/login';
     document.getElementById('fHost').value = '';

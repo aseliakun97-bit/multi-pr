@@ -1,6 +1,6 @@
 /// Generates a lightweight anti-detect initialization script per profile ID.
 /// Runs before page scripts execute in each WebView2 instance.
-pub fn build_init_script(profile_id: &str) -> String {
+pub fn build_init_script(profile_id: &str, locale: &str, user_agent: &str) -> String {
     // Deterministic pseudo-random seed from profile_id
     let seed: u32 = profile_id
         .bytes()
@@ -9,6 +9,28 @@ pub fn build_init_script(profile_id: &str) -> String {
     let cores = [4, 6, 8, 12][(seed as usize) % 4];
     let memory = [4, 8, 16][((seed >> 2) as usize) % 3];
     let safe_id = profile_id.replace('\'', "");
+    let safe_locale = locale.trim().replace('\'', "");
+
+    let (platform, max_touch, ua_mobile, ua_platform) =
+        if user_agent.contains("iPhone") || user_agent.contains("iPad") {
+            ("iPhone", 5, true, "iOS")
+        } else if user_agent.contains("Android") {
+            ("Linux armv8l", 5, true, "Android")
+        } else if user_agent.contains("Macintosh") {
+            ("MacIntel", 0, false, "macOS")
+        } else {
+            ("Win32", 0, false, "Windows")
+        };
+
+    let gpus = [
+        ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+        ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+        ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 580 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+        ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+    ];
+    let (webgl_vendor, webgl_renderer) = gpus[((seed >> 4) as usize) % gpus.len()];
+    let canvas_r_shift: i32 = ((seed % 5) as i32) - 2; // -2..=2
+    let canvas_g_shift: i32 = (((seed >> 3) % 5) as i32) - 2;
 
     format!(
         r#"
@@ -21,6 +43,99 @@ pub fn build_init_script(profile_id: &str) -> String {
     Object.defineProperty(navigator, 'deviceMemory', {{
       get: () => {memory}
     }});
+    Object.defineProperty(navigator, 'platform', {{
+      get: () => '{platform}'
+    }});
+    Object.defineProperty(navigator, 'maxTouchPoints', {{
+      get: () => {max_touch}
+    }});
+    if (navigator.userAgentData) {{
+      const origUAD = navigator.userAgentData;
+      const origGetHigh = origUAD.getHighEntropyValues ? origUAD.getHighEntropyValues.bind(origUAD) : null;
+      const spoofedUAD = {{
+        brands: origUAD.brands,
+        mobile: {ua_mobile},
+        platform: '{ua_platform}',
+        getHighEntropyValues: async (hints) => {{
+          const base = origGetHigh ? await origGetHigh(hints) : {{}};
+          return Object.assign({{}}, base, {{ platform: '{ua_platform}', mobile: {ua_mobile} }});
+        }},
+        toJSON: () => ({{ brands: origUAD.brands, mobile: {ua_mobile}, platform: '{ua_platform}' }})
+      }};
+      Object.defineProperty(navigator, 'userAgentData', {{ get: () => spoofedUAD }});
+    }}
+    const PROFILE_LOCALE = '{safe_locale}';
+    if (PROFILE_LOCALE) {{
+      const primaryLang = PROFILE_LOCALE.split('-')[0];
+      const langs = primaryLang && primaryLang !== PROFILE_LOCALE
+        ? [PROFILE_LOCALE, primaryLang]
+        : [PROFILE_LOCALE];
+      Object.defineProperty(navigator, 'language', {{ get: () => PROFILE_LOCALE }});
+      Object.defineProperty(navigator, 'languages', {{ get: () => Object.freeze(langs.slice()) }});
+    }}
+
+    // 1a. Deterministic per-profile Canvas & WebGL fingerprint noise
+    const R_SHIFT = {canvas_r_shift};
+    const G_SHIFT = {canvas_g_shift};
+    if (R_SHIFT !== 0 || G_SHIFT !== 0) {{
+      const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+      const perturb = (data) => {{
+        if (!data || data.length < 4) return;
+        data[0] = (data[0] + R_SHIFT + 256) & 255;
+        data[1] = (data[1] + G_SHIFT + 256) & 255;
+      }};
+      CanvasRenderingContext2D.prototype.getImageData = function(...args) {{
+        const img = origGetImageData.apply(this, args);
+        perturb(img.data);
+        return img;
+      }};
+      HTMLCanvasElement.prototype.toDataURL = function(...args) {{
+        if (this.width > 0 && this.height > 0 && this.width <= 1024 && this.height <= 1024) {{
+          try {{
+            const clone = document.createElement('canvas');
+            clone.width = this.width;
+            clone.height = this.height;
+            const cctx = clone.getContext('2d');
+            if (cctx) {{
+              cctx.drawImage(this, 0, 0);
+              const img = origGetImageData.call(cctx, 0, 0, 1, 1);
+              perturb(img.data);
+              cctx.putImageData(img, 0, 0);
+              return origToDataURL.apply(clone, args);
+            }}
+          }} catch (e) {{}}
+        }}
+        return origToDataURL.apply(this, args);
+      }};
+    }}
+
+    const patchWebGL = (Proto) => {{
+      if (!Proto || !Proto.prototype || !Proto.prototype.getParameter) return;
+      const origGetParam = Proto.prototype.getParameter;
+      Proto.prototype.getParameter = function(param) {{
+        if (param === 37445) return '{webgl_vendor}';
+        if (param === 37446) return '{webgl_renderer}';
+        return origGetParam.call(this, param);
+      }};
+    }};
+    patchWebGL(window.WebGLRenderingContext);
+    patchWebGL(window.WebGL2RenderingContext);
+
+    // 1b. WebRTC leak guard: force relay-only ICE so local/real IP never leaks via STUN/UDP
+    if (typeof window.RTCPeerConnection === 'function') {{
+      const OrigRTC = window.RTCPeerConnection;
+      const WrappedRTC = function(config, constraints) {{
+        const safeConfig = Object.assign({{}}, config || {{}}, {{ iceTransportPolicy: 'relay' }});
+        return new OrigRTC(safeConfig, constraints);
+      }};
+      WrappedRTC.prototype = OrigRTC.prototype;
+      Object.setPrototypeOf(WrappedRTC, OrigRTC);
+      window.RTCPeerConnection = WrappedRTC;
+      if (typeof window.webkitRTCPeerConnection === 'function') {{
+        window.webkitRTCPeerConnection = WrappedRTC;
+      }}
+    }}
 
     // 2. multi-PR Human-like Gas Farm Runner (uses native CDP isTrusted:true click)
     const PROFILE_ID = '{safe_id}';

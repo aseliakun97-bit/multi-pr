@@ -13,6 +13,10 @@ pub struct Profile {
     pub proxy_pass: String,
     pub user_agent: String,
     pub start_url: String,
+    #[serde(default)]
+    pub timezone: String,
+    #[serde(default)]
+    pub locale: String,
 }
 
 impl Profile {
@@ -75,6 +79,8 @@ pub fn load_profiles() -> Vec<Profile> {
                 proxy_pass: String::new(),
                 user_agent: default_user_agent(0),
                 start_url: "https://pr.social/login".to_string(),
+                timezone: String::new(),
+                locale: String::new(),
             },
             Profile {
                 id: "akun_2".to_string(),
@@ -86,6 +92,8 @@ pub fn load_profiles() -> Vec<Profile> {
                 proxy_pass: String::new(),
                 user_agent: default_user_agent(1),
                 start_url: "https://pr.social/login".to_string(),
+                timezone: String::new(),
+                locale: String::new(),
             },
         ];
         save_profiles(&defaults);
