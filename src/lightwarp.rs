@@ -17,6 +17,7 @@ pub struct TunnelSlotInfo {
     pub port: u16,
     pub healthy: bool,
     pub exit_ip: String,
+    pub colo: String,
     pub latency_ms: u64,
     pub duplicate: bool,
 }
@@ -359,6 +360,13 @@ pub fn poll_api_status() -> WarpStatus {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let colo = item
+                .get("colo")
+                .or_else(|| item.get("country"))
+                .or_else(|| item.get("location"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let latency_ms = item.get("latency_ms").and_then(|v| v.as_u64()).unwrap_or(0);
             if slot_healthy && !exit_ip.is_empty() {
                 *ip_counts.entry(exit_ip.clone()).or_insert(0) += 1;
@@ -368,6 +376,7 @@ pub fn poll_api_status() -> WarpStatus {
                 port,
                 healthy: slot_healthy,
                 exit_ip,
+                colo,
                 latency_ms,
                 duplicate: false,
             });
@@ -412,6 +421,69 @@ pub fn next_free_port(profiles: &[profile::Profile], status: &WarpStatus) -> Opt
         }
     }
     candidates.into_iter().find(|p| !used.contains(p))
+}
+
+/// Map LightWarp slot `colo` (IATA airport code) / `country` to matching IANA timezone & locale.
+pub fn timezone_for_colo(colo: &str) -> Option<(&'static str, &'static str)> {
+    match colo.trim().to_ascii_uppercase().as_str() {
+        "CGK" | "SUB" | "BDO" | "JOG" | "KNO" | "PLM" | "ID" => Some(("Asia/Jakarta", "id-ID")),
+        "DPS" | "UPG" | "BPN" | "MDC" => Some(("Asia/Makassar", "id-ID")),
+        "DJJ" | "AMQ" => Some(("Asia/Jayapura", "id-ID")),
+        "SIN" | "SG" => Some(("Asia/Singapore", "en-SG")),
+        "KUL" | "PEN" | "JHB" | "BKI" | "KCH" | "MY" => Some(("Asia/Kuala_Lumpur", "en-MY")),
+        "BKK" | "CNX" | "TH" => Some(("Asia/Bangkok", "th-TH")),
+        "SGN" | "HAN" | "VN" => Some(("Asia/Ho_Chi_Minh", "vi-VN")),
+        "MNL" | "CEB" | "PH" => Some(("Asia/Manila", "en-PH")),
+        "HKG" | "HK" => Some(("Asia/Hong_Kong", "zh-HK")),
+        "TPE" | "KHH" | "TW" => Some(("Asia/Taipei", "zh-TW")),
+        "NRT" | "HND" | "KIX" | "FUK" | "OKA" | "JP" => Some(("Asia/Tokyo", "ja-JP")),
+        "ICN" | "PUS" | "KR" => Some(("Asia/Seoul", "ko-KR")),
+        "SYD" | "MEL" | "BNE" | "AU" => Some(("Australia/Sydney", "en-AU")),
+        "PER" => Some(("Australia/Perth", "en-AU")),
+        "LHR" | "MAN" | "GB" | "UK" => Some(("Europe/London", "en-GB")),
+        "AMS" | "NL" => Some(("Europe/Amsterdam", "nl-NL")),
+        "FRA" | "MUC" | "BER" | "DE" => Some(("Europe/Berlin", "de-DE")),
+        "CDG" | "MRS" | "FR" => Some(("Europe/Paris", "fr-FR")),
+        "IAD" | "JFK" | "EWR" | "ATL" | "MIA" | "BOS" | "ORD" => Some(("America/New_York", "en-US")),
+        "LAX" | "SJC" | "SFO" | "SEA" | "LAS" => Some(("America/Los_Angeles", "en-US")),
+        "DFW" | "IAH" => Some(("America/Chicago", "en-US")),
+        _ => None,
+    }
+}
+
+/// Resolve timezone & locale for a profile: explicit profile setting wins;
+/// if empty ("Auto"), infer from the matching LightWarp slot's `colo`.
+pub fn resolve_warp_tz_locale(
+    proxy_type: &str,
+    proxy_host: &str,
+    proxy_port: &str,
+    explicit_tz: &str,
+    explicit_locale: &str,
+    status: &WarpStatus,
+) -> (String, String) {
+    let mut tz = explicit_tz.trim().to_string();
+    let mut loc = explicit_locale.trim().to_string();
+    if (!tz.is_empty() && !loc.is_empty()) || proxy_type != "socks5" {
+        return (tz, loc);
+    }
+    let host = proxy_host.trim();
+    if host != "127.0.0.1" && host != "localhost" {
+        return (tz, loc);
+    }
+    let Ok(port) = proxy_port.trim().parse::<u16>() else {
+        return (tz, loc);
+    };
+    if let Some(slot) = status.slots.iter().find(|s| s.port == port) {
+        if let Some((auto_tz, auto_loc)) = timezone_for_colo(&slot.colo) {
+            if tz.is_empty() {
+                tz = auto_tz.to_string();
+            }
+            if loc.is_empty() {
+                loc = auto_loc.to_string();
+            }
+        }
+    }
+    (tz, loc)
 }
 
 /// Fail-closed check untuk profil yang memakai port lokal LightWarp (127.0.0.1:40001..40100).
@@ -477,6 +549,7 @@ mod tests {
             port,
             healthy,
             exit_ip: "104.28.0.1".into(),
+            colo: "SIN".into(),
             latency_ms: 30,
             duplicate: false,
         }
@@ -517,5 +590,27 @@ mod tests {
         // Body >2KB dari Go net/http datang sebagai chunked; tanpa decode JSON gagal.
         let raw = b"5\r\n{\"a\":\r\n4\r\n123}\r\n0\r\n\r\n";
         assert_eq!(String::from_utf8(decode_chunked(raw)).unwrap(), "{\"a\":123}");
+    }
+
+    #[test]
+    fn resolves_tz_and_locale_from_warp_colo() {
+        let mut st = WarpStatus::default();
+        st.running = true;
+        st.slots.push(slot(40001, true));
+        let (tz, loc) = resolve_warp_tz_locale("socks5", "127.0.0.1", "40001", "", "", &st);
+        assert_eq!(tz, "Asia/Singapore");
+        assert_eq!(loc, "en-SG");
+
+        // Explicit setting takes priority over WARP colo
+        let (tz2, loc2) = resolve_warp_tz_locale(
+            "socks5",
+            "127.0.0.1",
+            "40001",
+            "Asia/Jakarta",
+            "id-ID",
+            &st,
+        );
+        assert_eq!(tz2, "Asia/Jakarta");
+        assert_eq!(loc2, "id-ID");
     }
 }

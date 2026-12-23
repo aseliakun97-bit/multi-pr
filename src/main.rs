@@ -317,7 +317,7 @@ fn main() -> wry::Result<()> {
                                             focused_id = active_order.last().cloned();
                                         }
                                         relayout_webviews(&window, &instances, &active_order, &layout_mode, focused_id.as_deref());
-                                    } else if let Ok(inst) = spawn_account_webview(&window, &updated_prof, &proxy) {
+                                    } else if let Ok(inst) = spawn_account_webview(&window, &updated_prof, &proxy, &warp_status) {
                                         last_error = None;
                                         instances.insert(id.clone(), inst);
                                         relayout_webviews(
@@ -361,7 +361,7 @@ fn main() -> wry::Result<()> {
                                     ) {
                                         last_error = Some(err_msg);
                                         push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
-                                    } else if let Ok(inst) = spawn_account_webview(&window, prof, &proxy) {
+                                    } else if let Ok(inst) = spawn_account_webview(&window, prof, &proxy, &warp_status) {
                                         last_error = None;
                                         instances.insert(id.clone(), inst);
                                         active_order.push(id.clone());
@@ -913,9 +913,18 @@ fn spawn_account_webview(
     window: &tao::window::Window,
     prof: &Profile,
     ipc_proxy: &EventLoopProxy<UserEvent>,
+    warp_status: &WarpStatus,
 ) -> wry::Result<AccountInstance> {
+    let (resolved_tz, resolved_locale) = lightwarp::resolve_warp_tz_locale(
+        &prof.proxy_type,
+        &prof.proxy_host,
+        &prof.proxy_port,
+        &prof.timezone,
+        &prof.locale,
+        warp_status,
+    );
     let mut context = WebContext::new(Some(prof.session_dir()));
-    let init_script = antidetect::build_init_script(&prof.id, &prof.locale, &prof.user_agent);
+    let init_script = antidetect::build_init_script(&prof.id, &resolved_locale, &prof.user_agent);
 
     let mut proxy_bridge: Option<ProxyBridge> = None;
     let mut proxy_cfg: Option<ProxyConfig> = None;
@@ -960,8 +969,8 @@ fn spawn_account_webview(
         &prof.start_url,
         &prof.user_agent,
         &init_script,
-        &prof.timezone,
-        &prof.locale,
+        &resolved_tz,
+        &resolved_locale,
         proxy_cfg.clone(),
         Some(ipc_proxy.clone()),
         None,
@@ -977,8 +986,8 @@ fn spawn_account_webview(
         is_farming: false,
         init_script,
         user_agent: prof.user_agent.clone(),
-        timezone: prof.timezone.clone(),
-        locale: prof.locale.clone(),
+        timezone: resolved_tz,
+        locale: resolved_locale,
         proxy_cfg,
         _proxy_bridge: proxy_bridge,
     })
