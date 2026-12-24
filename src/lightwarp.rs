@@ -540,6 +540,8 @@ mod tests {
             start_url: String::new(),
             timezone: String::new(),
             locale: String::new(),
+            daily_limit: 50,
+            daily_like_limit: 100,
         }
     }
 

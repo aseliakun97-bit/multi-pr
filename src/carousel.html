@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>multi-PR Carousel Bar</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --surface: #162033;
+    --surface-hover: #1e293b;
+    --border: #2c3b52;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #3b82f6;
+    --green: #10b981;
+    --purple: #8b5cf6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 8px;
+    overflow: hidden;
+    border-bottom: 1px solid var(--border);
+    user-select: none;
+  }
+  .nav-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 700;
+    flex-shrink: 0;
+    transition: all 0.14s ease;
+  }
+  .nav-btn:hover:not(:disabled) {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .nav-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .track {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 2px 0;
+  }
+  .track::-webkit-scrollbar { display: none; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+  }
+  .pill:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .pill.active {
+    background: linear-gradient(135deg, #2563eb, #3b82f6);
+    border-color: #60a5fa;
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(59, 130, 246, 0.32);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+    flex-shrink: 0;
+  }
+  .dot.farming {
+    background: #c4b5fd;
+    box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.4);
+  }
+  .pill .sub {
+    font-size: 10px;
+    opacity: 0.78;
+    font-weight: 500;
+  }
+  .dots {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 0 4px;
+  }
+  .dot-ind {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--border);
+    transition: all 0.15s ease;
+    cursor: pointer;
+  }
+  .dot-ind.active {
+    width: 16px;
+    background: var(--accent);
+  }
+  .counter {
+    font-size: 10px;
+    color: var(--muted);
+    font-weight: 600;
+    flex-shrink: 0;
+    padding-left: 4px;
+  }
+  .empty {
+    font-size: 11px;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+  <button id="prevBtn" class="nav-btn" title="Akun Sebelumnya" onclick="step(-1)">‹</button>
+  <div id="track" class="track"></div>
+  <div id="dots" class="dots"></div>
+  <span id="counter" class="counter"></span>
+  <button id="nextBtn" class="nav-btn" title="Akun Berikutnya" onclick="step(1)">›</button>
+
+<script>
+  let carouselState = { items: [], focusedId: null };
+
+  function post(action, payload = {}) {
+    window.ipc.postMessage(JSON.stringify({ action, ...payload }));
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, m => ({
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    }[m]));
+  }
+
+  function step(delta) {
+    const items = carouselState.items || [];
+    if (items.length <= 1) return;
+    let idx = items.findIndex(x => x.id === carouselState.focusedId);
+    if (idx < 0) idx = 0;
+    const nextIdx = (idx + delta + items.length) % items.length;
+    post('focus_profile', { id: items[nextIdx].id });
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') step(-1);
+    if (e.key === 'ArrowRight') step(1);
+  });
+
+  window.renderCarousel = function(state) {
+    carouselState = state || { items: [], focusedId: null };
+    const items = carouselState.items || [];
+    const track = document.getElementById('track');
+    const dots = document.getElementById('dots');
+    const counter = document.getElementById('counter');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+
+    prevBtn.disabled = items.length <= 1;
+    nextBtn.disabled = items.length <= 1;
+
+    if (items.length === 0) {
+      track.innerHTML = '<span class="empty">Belum ada akun aktif</span>';
+      dots.innerHTML = '';
+      counter.textContent = '0/0';
+      return;
+    }
+
+    let activeIdx = items.findIndex(x => x.id === carouselState.focusedId);
+    if (activeIdx < 0) activeIdx = items.length - 1;
+
+    track.innerHTML = items.map((item, idx) => {
+      const isAct = idx === activeIdx;
+      return `<button class="pill ${isAct ? 'active' : ''}" data-id="${item.id}" onclick="post('focus_profile',{id:'${item.id}'})">
+        <span class="dot ${item.farming ? 'farming' : ''}"></span>
+        <span>${escapeHtml(item.name)}</span>
+        <span class="sub">${escapeHtml((item.tab || 'pr').toUpperCase())}</span>
+      </button>`;
+    }).join('');
+
+    dots.innerHTML = items.map((item, idx) =>
+      `<span class="dot-ind ${idx === activeIdx ? 'active' : ''}" onclick="post('focus_profile',{id:'${item.id}'})" title="${escapeHtml(item.name)}"></span>`
+    ).join('');
+
+    counter.textContent = `${activeIdx + 1}/${items.length}`;
+
+    const activePill = track.querySelector('.pill.active');
+    if (activePill) {
+      activePill.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  };
+</script>
+</body>
+</html>

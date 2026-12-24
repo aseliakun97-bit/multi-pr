@@ -1,5 +1,6 @@
 mod antidetect;
 mod lightwarp;
+mod pr_api;
 mod profile;
 mod proxy_bridge;
 
@@ -23,6 +24,7 @@ use wry::{
 };
 
 const SIDEBAR_WIDTH: f64 = 270.0;
+const CAROUSEL_BAR_HEIGHT: f64 = 46.0;
 const MAX_ACTIVE_WINDOWS: usize = 5;
 
 #[derive(Debug, Deserialize)]
@@ -48,6 +50,10 @@ struct IpcMessage {
     timezone: Option<String>,
     locale: Option<String>,
     auto_proxy: Option<bool>,
+    reason: Option<String>,
+    daily_limit: Option<u32>,
+    daily_like_limit: Option<u32>,
+    proxies_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -55,7 +61,32 @@ struct DailyCounts {
     date: String,
     ig: u32,
     #[serde(default)]
+    ig_like: u32,
+    #[serde(default)]
     x: u32,
+}
+
+fn local_date_key() -> String {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTimeWin {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    unsafe extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+    }
+    let mut st = SystemTimeWin::default();
+    unsafe {
+        GetLocalTime(&mut st);
+    }
+    format!("{:04}-{:02}-{:02}", st.year, st.month, st.day)
 }
 
 #[derive(Debug)]
@@ -75,7 +106,7 @@ struct UiState<'a> {
     #[serde(rename = "activeTabs")]
     active_tabs: HashMap<String, String>,
     #[serde(rename = "dailyCounts")]
-    daily_counts: HashMap<String, (u32, u32)>,
+    daily_counts: HashMap<String, (u32, u32, u32)>,
     #[serde(rename = "layoutMode")]
     layout: &'a str,
     #[serde(rename = "focusedId")]
@@ -83,6 +114,12 @@ struct UiState<'a> {
     warp: &'a WarpStatus,
     #[serde(rename = "lastError")]
     last_error: Option<&'a str>,
+    #[serde(rename = "stopReasons")]
+    stop_reasons: HashMap<String, String>,
+    #[serde(rename = "queueRunning")]
+    queue_running: bool,
+    #[serde(rename = "queueRemaining")]
+    queue_remaining: usize,
 }
 
 struct AccountInstance {
@@ -92,7 +129,10 @@ struct AccountInstance {
     x_webview: Option<WebView>,
     active_tab: String, // "pr" | "ig" | "x"
     pending_ig_follow: bool,
+    pending_ig_like: bool,
+    pending_ig_warmup: bool,
     is_farming: bool,
+    stop_reason: Option<String>,
     init_script: String,
     user_agent: String,
     timezone: String,
@@ -127,14 +167,35 @@ fn main() -> wry::Result<()> {
         })
         .build_as_child(&window)?;
 
+    let carousel_ipc = proxy.clone();
+    let carousel_bar = WebViewBuilder::new()
+        .with_html(include_str!("carousel.html"))
+        .with_bounds(Rect {
+            position: WryPos::new(SIDEBAR_WIDTH, 0.0).into(),
+            size: WrySize::new(
+                (initial_size.width - SIDEBAR_WIDTH).max(200.0),
+                CAROUSEL_BAR_HEIGHT,
+            )
+            .into(),
+        })
+        .with_visible(false)
+        .with_ipc_handler(move |req| {
+            if let Ok(msg) = serde_json::from_str::<IpcMessage>(req.body()) {
+                let _ = carousel_ipc.send_event(UserEvent::Ipc(msg));
+            }
+        })
+        .build_as_child(&window)?;
+
     let mut profiles = load_profiles();
     let mut instances: HashMap<String, AccountInstance> = HashMap::new();
     let mut active_order: Vec<String> = Vec::new();
-    let mut layout_mode = String::from("grid"); // "grid" | "tab"
+    let mut layout_mode = String::from("grid"); // "grid" | "tab" | "carousel" | "split2" | "split3" | "split4"
     let mut focused_id: Option<String> = None;
     let mut lw_manager = LightWarpManager::new();
     let mut warp_status = lw_manager.status();
     let mut last_error: Option<String> = None;
+    let mut queue_running = false;
+    let mut queue_pending: Vec<String> = Vec::new();
 
     // Auto-start LightWarp sidecar jika binary tersedia dan ada profil yang pakai port 40001+
     let warp_profile_count = profiles
@@ -186,8 +247,17 @@ fn main() -> wry::Result<()> {
                     position: WryPos::new(0.0, 0.0).into(),
                     size: WrySize::new(SIDEBAR_WIDTH, logical.height).into(),
                 });
+                let _ = carousel_bar.set_bounds(Rect {
+                    position: WryPos::new(SIDEBAR_WIDTH, 0.0).into(),
+                    size: WrySize::new(
+                        (logical.width - SIDEBAR_WIDTH).max(200.0),
+                        CAROUSEL_BAR_HEIGHT,
+                    )
+                    .into(),
+                });
                 relayout_webviews(
                     &window,
+                    &carousel_bar,
                     &instances,
                     &active_order,
                     &layout_mode,
@@ -197,7 +267,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::Ipc(msg)) => {
                 match msg.action.as_str() {
                     "init" => {
-                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                        push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                     }
                     "warp_start" => {
                         let need = profiles.len().max(2);
@@ -206,17 +276,17 @@ fn main() -> wry::Result<()> {
                             Err(e) => last_error = Some(e),
                         }
                         warp_status = lw_manager.status();
-                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                        push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                     }
                     "warp_stop" => {
                         lw_manager.stop();
                         warp_status = lw_manager.status();
                         last_error = None;
-                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                        push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                     }
                     "dismiss_error" => {
                         last_error = None;
-                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                        push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                     }
                     "add_profile" => {
                         let id = format!(
@@ -249,7 +319,7 @@ fn main() -> wry::Result<()> {
                         }
                         let new_p = Profile {
                             id,
-                            name: msg.name.unwrap_or_else(|| "Akun IG".to_string()),
+                            name: msg.name.unwrap_or_else(|| format!("Bot {}", profiles.len() + 1)),
                             proxy_type: p_type,
                             proxy_host: p_host,
                             proxy_port: p_port,
@@ -262,6 +332,8 @@ fn main() -> wry::Result<()> {
                                 .unwrap_or_else(|| "https://pr.social/login".to_string()),
                             timezone: msg.timezone.unwrap_or_default().trim().to_string(),
                             locale: msg.locale.unwrap_or_default().trim().to_string(),
+                            daily_limit: msg.daily_limit.unwrap_or(100).clamp(1, 500),
+                            daily_like_limit: msg.daily_like_limit.unwrap_or(100).clamp(1, 500),
                             };
                         profiles.push(new_p);
                         save_profiles(&profiles);
@@ -272,7 +344,7 @@ fn main() -> wry::Result<()> {
                                 warp_status = lw_manager.status();
                             }
                         }
-                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                        push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                     }
                     "edit_profile" => {
                         if let Some(id) = msg.id {
@@ -299,6 +371,12 @@ fn main() -> wry::Result<()> {
                                 };
                                 prof.timezone = msg.timezone.unwrap_or_default().trim().to_string();
                                 prof.locale = msg.locale.unwrap_or_default().trim().to_string();
+                                if let Some(dl) = msg.daily_limit {
+                                    prof.daily_limit = dl.clamp(1, 500);
+                                }
+                                if let Some(dll) = msg.daily_like_limit {
+                                    prof.daily_like_limit = dll.clamp(1, 500);
+                                }
                                 let updated_prof = prof.clone();
                                 save_profiles(&profiles);
 
@@ -316,12 +394,12 @@ fn main() -> wry::Result<()> {
                                         if focused_id.as_deref() == Some(id.as_str()) {
                                             focused_id = active_order.last().cloned();
                                         }
-                                        relayout_webviews(&window, &instances, &active_order, &layout_mode, focused_id.as_deref());
+                                        relayout_webviews(&window, &carousel_bar, &instances, &active_order, &layout_mode, focused_id.as_deref());
                                     } else if let Ok(inst) = spawn_account_webview(&window, &updated_prof, &proxy, &warp_status) {
                                         last_error = None;
                                         instances.insert(id.clone(), inst);
                                         relayout_webviews(
-                                            &window,
+                                            &window, &carousel_bar,
                                             &instances,
                                             &active_order,
                                             &layout_mode,
@@ -335,7 +413,7 @@ fn main() -> wry::Result<()> {
                                     }
                                 }
 
-                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -344,7 +422,7 @@ fn main() -> wry::Result<()> {
                             if !instances.contains_key(&id) {
                                 profiles.retain(|p| p.id != id);
                                 save_profiles(&profiles);
-                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -360,20 +438,20 @@ fn main() -> wry::Result<()> {
                                         &warp_status,
                                     ) {
                                         last_error = Some(err_msg);
-                                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                        push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                                     } else if let Ok(inst) = spawn_account_webview(&window, prof, &proxy, &warp_status) {
                                         last_error = None;
                                         instances.insert(id.clone(), inst);
                                         active_order.push(id.clone());
                                         focused_id = Some(id);
                                         relayout_webviews(
-                                            &window,
+                                            &window, &carousel_bar,
                                             &instances,
                                             &active_order,
                                             &layout_mode,
                                             focused_id.as_deref(),
                                         );
-                                        push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                        push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                                     }
                                 }
                             }
@@ -387,29 +465,30 @@ fn main() -> wry::Result<()> {
                                 focused_id = active_order.last().cloned();
                             }
                             relayout_webviews(
-                                &window,
+                                &window, &carousel_bar,
                                 &instances,
                                 &active_order,
                                 &layout_mode,
                                 focused_id.as_deref(),
                             );
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                            push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "focus_profile" => {
                         if let Some(id) = msg.id {
                             if instances.contains_key(&id) {
                                 focused_id = Some(id);
-                                if layout_mode == "tab" {
+                                if layout_mode == "tab" || layout_mode == "carousel" {
                                     relayout_webviews(
                                         &window,
+                                        &carousel_bar,
                                         &instances,
                                         &active_order,
                                         &layout_mode,
                                         focused_id.as_deref(),
                                     );
                                 }
-                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -417,13 +496,13 @@ fn main() -> wry::Result<()> {
                         if let Some(mode) = msg.layout {
                             layout_mode = mode;
                             relayout_webviews(
-                                &window,
+                                &window, &carousel_bar,
                                 &instances,
                                 &active_order,
                                 &layout_mode,
                                 focused_id.as_deref(),
                             );
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                            push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "open_pr" => {
@@ -431,13 +510,13 @@ fn main() -> wry::Result<()> {
                             if let Some(inst) = instances.get_mut(&id) {
                                 inst.active_tab = "pr".to_string();
                                 relayout_webviews(
-                                    &window,
+                                    &window, &carousel_bar,
                                     &instances,
                                     &active_order,
                                     &layout_mode,
                                     focused_id.as_deref(),
                                 );
-                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -462,13 +541,13 @@ fn main() -> wry::Result<()> {
                                 }
                                 inst.active_tab = "ig".to_string();
                                 relayout_webviews(
-                                    &window,
+                                    &window, &carousel_bar,
                                     &instances,
                                     &active_order,
                                     &layout_mode,
                                     focused_id.as_deref(),
                                 );
-                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
@@ -493,20 +572,24 @@ fn main() -> wry::Result<()> {
                                 }
                                 inst.active_tab = "x".to_string();
                                 relayout_webviews(
-                                    &window,
+                                    &window, &carousel_bar,
                                     &instances,
                                     &active_order,
                                     &layout_mode,
                                     focused_id.as_deref(),
                                 );
-                                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                             }
                         }
                     }
                     "pr_follow_ig" => {
                         if let (Some(id), Some(ig_url)) = (msg.id, msg.ig_url) {
                             if let Some(inst) = instances.get_mut(&id) {
+                                if !inst.is_farming {
+                                    return;
+                                }
                                 inst.pending_ig_follow = true;
+                                inst.pending_ig_like = false;
                                 inst.active_tab = "ig".to_string();
                                 if let Some(ig_wv) = &inst.ig_webview {
                                     let _ = ig_wv.load_url(&ig_url);
@@ -526,7 +609,7 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                             relayout_webviews(
-                                &window,
+                                &window, &carousel_bar,
                                 &instances,
                                 &active_order,
                                 &layout_mode,
@@ -534,17 +617,54 @@ fn main() -> wry::Result<()> {
                             );
                         }
                     }
-                    "ig_follow_confirmed" => {
+                    "pr_like_ig" => {
+                        if let (Some(id), Some(ig_url)) = (msg.id, msg.ig_url) {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                if !inst.is_farming {
+                                    return;
+                                }
+                                inst.pending_ig_like = true;
+                                inst.pending_ig_follow = false;
+                                inst.active_tab = "ig".to_string();
+                                if let Some(ig_wv) = &inst.ig_webview {
+                                    let _ = ig_wv.load_url(&ig_url);
+                                } else if let Ok(ig_wv) = spawn_child_webview(
+                                    &window,
+                                    &mut inst.context,
+                                    &ig_url,
+                                    &inst.user_agent,
+                                    &inst.init_script,
+                                    &inst.timezone,
+                                    &inst.locale,
+                                    inst.proxy_cfg.clone(),
+                                    Some(proxy.clone()),
+                                    Some((id.clone(), proxy.clone())),
+                                ) {
+                                    inst.ig_webview = Some(ig_wv);
+                                }
+                            }
+                            relayout_webviews(
+                                &window, &carousel_bar,
+                                &instances,
+                                &active_order,
+                                &layout_mode,
+                                focused_id.as_deref(),
+                            );
+                        }
+                    }
+                    "ig_follow_confirmed" | "ig_like_confirmed" => {
                         if let Some(id) = msg.id {
                             if let Some(inst) = instances.get_mut(&id) {
                                 inst.active_tab = "pr".to_string();
                                 inst.ig_webview = None;
-                                let _ = inst.pr_webview.evaluate_script(
-                                    "window.__multiprCheckMyFollow && window.__multiprCheckMyFollow();",
-                                );
+                                if inst.is_farming {
+                                    let _ = inst.pr_webview.evaluate_script(
+                                        "window.__multiprCheckMyFollow && window.__multiprCheckMyFollow();",
+                                    );
+                                }
                             }
                             relayout_webviews(
-                                &window,
+                                &window, &carousel_bar,
                                 &instances,
                                 &active_order,
                                 &layout_mode,
@@ -566,32 +686,45 @@ fn main() -> wry::Result<()> {
                     }
                     "gas_farm" => {
                         if let Some(id) = msg.id {
-                            let (ig_c, tt_c) = {
+                            let (ig_c, ig_like_c, tt_c) = {
                                 let path = profile::data_root().join("daily_follows.json");
-                                let today = format!(
-                                    "{}",
-                                    std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .map(|d| d.as_secs() / 86400)
-                                        .unwrap_or(0)
-                                );
+                                let today = local_date_key();
                                 std::fs::read_to_string(&path)
                                     .ok()
                                     .and_then(|s| serde_json::from_str::<HashMap<String, DailyCounts>>(&s).ok())
                                     .and_then(|m| m.get(&id).cloned())
                                     .filter(|dc| dc.date == today)
-                                    .map(|dc| (dc.ig, dc.x))
-                                    .unwrap_or((0, 0))
+                                    .map(|dc| (dc.ig, dc.ig_like, dc.x))
+                                    .unwrap_or((0, 0, 0))
                                     };
                                     if let Some(inst) = instances.get_mut(&id) {
-                                    let target_plat = msg.platform.clone().unwrap_or_else(|| "ig".to_string());
+                                    let target_plat = msg.platform.clone().unwrap_or_else(|| "ig_follow".to_string());
+                                    if target_plat == "x" {
+                                        last_error = Some("Gas X belum tersedia. Gunakan Gas Follow atau Gas Like IG.".to_string());
+                                        push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                    } else {
                                     inst.active_tab = "pr".to_string();
                                     inst.is_farming = true;
+                                    inst.stop_reason = None;
+                                    let (daily_lim, daily_like_lim) = profiles
+                                        .iter()
+                                        .find(|p| p.id == id)
+                                        .map(|p| (p.daily_limit, p.daily_like_limit))
+                                        .unwrap_or((100, 100));
                                     let script = format!(
                                     r#"
                                         (function() {{
-                                            window.__multiprDailyCounts = {{ ig: {}, x: {} }};
+                                            window.__multiprStopped = false;
+                                            window.__multiprDailyLimit = {};
+                                            window.__multiprDailyLikeLimit = {};
+                                            window.__multiprDailyCounts = {{ ig: {}, ig_like: {}, x: {} }};
                                             window.__multiprTargetPlatform = '{}';
+                                            try {{
+                                                sessionStorage.setItem('multipr_daily_limit', '{}');
+                                                sessionStorage.setItem('multipr_daily_like_limit', '{}');
+                                                sessionStorage.setItem('multipr_daily_counts', JSON.stringify(window.__multiprDailyCounts));
+                                                sessionStorage.setItem('multipr_target_platform', '{}');
+                                            }} catch(e) {{}}
                                         if (window.location.pathname.includes('/tasks')) {{
                                             window.__multiprGasFarm && window.__multiprGasFarm();
                                         }} else {{
@@ -600,49 +733,114 @@ fn main() -> wry::Result<()> {
                                         }}
                                     }})();
                                 "#,
-                                    ig_c, tt_c, target_plat
+                                    daily_lim, daily_like_lim, ig_c, ig_like_c, tt_c, target_plat, daily_lim, daily_like_lim, target_plat
                                 );
                                 let _ = inst.pr_webview.evaluate_script(&script);
+                                    push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                                    relayout_webviews(
+                                        &window, &carousel_bar,
+                                        &instances,
+                                        &active_order,
+                                        &layout_mode,
+                                        focused_id.as_deref(),
+                                    );
+                                    }
                             }
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
-                            relayout_webviews(
-                                &window,
-                                &instances,
-                                &active_order,
-                                &layout_mode,
-                                focused_id.as_deref(),
-                            );
                         }
                     }
                     "stop_farm" => {
                         if let Some(id) = msg.id {
                             if let Some(inst) = instances.get_mut(&id) {
                                 inst.is_farming = false;
+                                inst.pending_ig_follow = false;
+                                inst.pending_ig_like = false;
+                                inst.pending_ig_warmup = false;
+                                inst.stop_reason = Some("Dihentikan manual oleh user.".to_string());
                                 let _ = inst.pr_webview.evaluate_script(
                                     "window.__multiprStopFarm && window.__multiprStopFarm();",
                                 );
+                                if let Some(ig_wv) = &inst.ig_webview {
+                                    let _ = ig_wv.evaluate_script(
+                                        "window.__multiprStopped = true; window.__multiprFollowing = false; window.__multiprLiking = false; window.__multiprWarmingUp = false;",
+                                    );
+                                }
                             }
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                            push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "farming_stopped" => {
                         if let Some(id) = msg.id {
+                            let reason_text = msg.reason.clone().unwrap_or_else(|| "Farming berhenti.".to_string());
+                            let prof_name = profiles
+                                .iter()
+                                .find(|p| p.id == id)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| id.clone());
                             if let Some(inst) = instances.get_mut(&id) {
                                 inst.is_farming = false;
+                                inst.stop_reason = Some(reason_text.clone());
+                                inst.active_tab = "pr".to_string();
+                                inst.pending_ig_follow = false;
+                                inst.pending_ig_like = false;
+                                inst.pending_ig_warmup = false;
+                                let _ = inst.pr_webview.evaluate_script(
+                                    "window.__multiprFarming = false; window.__multiprStopped = true;",
+                                );
                             }
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                            last_error = Some(format!("[{}] {}", prof_name, reason_text));
+
+                            // Jika Auto-Queue aktif dan slot farming selesai, tutup akun ini lalu antre akun berikutnya
+                            if queue_running && !queue_pending.is_empty() {
+                                instances.remove(&id);
+                                active_order.retain(|x| x != &id);
+                                if focused_id.as_deref() == Some(id.as_str()) {
+                                    focused_id = active_order.last().cloned();
+                                }
+                                while active_order.len() < MAX_ACTIVE_WINDOWS && !queue_pending.is_empty() {
+                                    let next_id = queue_pending.remove(0);
+                                    if instances.contains_key(&next_id) {
+                                        continue;
+                                    }
+                                    if let Some(prof) = profiles.iter().find(|p| p.id == next_id) {
+                                        if lightwarp::verify_profile_tunnel(
+                                            &prof.proxy_type,
+                                            &prof.proxy_host,
+                                            &prof.proxy_port,
+                                            &warp_status,
+                                        ).is_ok() {
+                                            if let Ok(mut new_inst) = spawn_account_webview(&window, prof, &proxy, &warp_status) {
+                                                new_inst.is_farming = true;
+                                                let dl = prof.daily_limit;
+                                                let _ = new_inst.pr_webview.evaluate_script(&format!(
+                                                    "sessionStorage.setItem('multipr_daily_limit','{}');sessionStorage.setItem('multipr_target_platform','ig');sessionStorage.setItem('multipr_gas_farm','1');window.location.href='https://pr.social/tasks';",
+                                                    dl
+                                                ));
+                                                instances.insert(next_id.clone(), new_inst);
+                                                active_order.push(next_id.clone());
+                                                focused_id = Some(next_id);
+                                            }
+                                        }
+                                    }
+                                }
+                                if queue_pending.is_empty() && instances.values().all(|i| !i.is_farming) {
+                                    queue_running = false;
+                                }
+                            }
+
+                            relayout_webviews(
+                                &window, &carousel_bar,
+                                &instances,
+                                &active_order,
+                                &layout_mode,
+                                focused_id.as_deref(),
+                            );
+                            push_state_full(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref(), queue_running, queue_pending.len());
                         }
                     }
                     "sync_daily_count" => {
                         if let (Some(id), Some(c)) = (msg.id, msg.count) {
                             let path = profile::data_root().join("daily_follows.json");
-                            let today = format!(
-                                "{}",
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_secs() / 86400)
-                                    .unwrap_or(0)
-                            );
+                            let today = local_date_key();
                             let mut map: HashMap<String, DailyCounts> = std::fs::read_to_string(&path)
                                 .ok()
                                 .and_then(|s| serde_json::from_str(&s).ok())
@@ -651,23 +849,45 @@ fn main() -> wry::Result<()> {
                             if entry.date != today {
                                 entry.date = today;
                                 entry.ig = 0;
+                                entry.ig_like = 0;
                                 entry.x = 0;
                             }
                             match msg.platform.as_deref() {
                                 Some("x") => entry.x = c,
+                                Some("ig_like") => entry.ig_like = c,
                                 _ => entry.ig = c,
                             }
                             if let Ok(json) = serde_json::to_string_pretty(&map) {
                                 let _ = std::fs::write(&path, json);
                             }
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                            push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "check_ip" => {
                         if let Some(id) = msg.id {
-                            if let Some(inst) = instances.get(&id) {
-                                let wv = active_webview_ref(inst);
-                                let _ = wv.load_url("https://api.ipify.org?format=json");
+                            if let Some(prof) = profiles.iter().find(|p| p.id == id) {
+                                // Tampilkan IP dari WARP status (sudah ada di memori)
+                                let ip_text = if prof.proxy_type == "socks5" && prof.proxy_host == "127.0.0.1" {
+                                    if let Some(port) = prof.proxy_port.trim().parse::<u16>().ok() {
+                                        if let Some(slot) = warp_status.slots.iter().find(|s| s.port == port) {
+                                            format!("{}", slot.exit_ip)
+                                        } else {
+                                            "Port tidak ditemukan di WARP".to_string()
+                                        }
+                                    } else {
+                                        "Port tidak valid".to_string()
+                                    }
+                                } else if prof.proxy_type.is_empty() {
+                                    "Direct (tidak pakai proxy)".to_string()
+                                } else {
+                                    format!("Proxy {}:{}", prof.proxy_host, prof.proxy_port)
+                                };
+                                
+                                if let Some(inst) = instances.get(&id) {
+                                    let wv = active_webview_ref(inst);
+                                    let script = format!("alert('IP Akun Ini:\\n\\n{}\\n\\n(Klik OK untuk tutup)');", ip_text);
+                                    let _ = wv.evaluate_script(&script);
+                                }
                             }
                         }
                     }
@@ -683,7 +903,7 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                             warp_status = lw_manager.status();
-                            push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                            push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
                         }
                     }
                     "refresh_tab" => {
@@ -692,6 +912,120 @@ fn main() -> wry::Result<()> {
                                 let wv = active_webview_ref(inst);
                                 let _ = wv.evaluate_script("window.location.reload();");
                             }
+                        }
+                    }
+                    "warmup_ig" => {
+                        if let Some(id) = msg.id {
+                            if let Some(inst) = instances.get_mut(&id) {
+                                inst.pending_ig_warmup = true;
+                                inst.active_tab = "ig".to_string();
+                                inst.stop_reason = None;
+                                if let Some(ig_wv) = &inst.ig_webview {
+                                    let _ = ig_wv.load_url("https://www.instagram.com/");
+                                } else if let Ok(ig_wv) = spawn_child_webview(
+                                    &window,
+                                    &mut inst.context,
+                                    "https://www.instagram.com/",
+                                    &inst.user_agent,
+                                    &inst.init_script,
+                                    &inst.timezone,
+                                    &inst.locale,
+                                    inst.proxy_cfg.clone(),
+                                    Some(proxy.clone()),
+                                    Some((id.clone(), proxy.clone())),
+                                ) {
+                                    inst.ig_webview = Some(ig_wv);
+                                }
+                                relayout_webviews(&window, &carousel_bar, &instances, &active_order, &layout_mode, focused_id.as_deref());
+                                push_state_full(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref(), queue_running, queue_pending.len());
+                            }
+                        }
+                    }
+                    "gas_all" => {
+                        queue_running = true;
+                        queue_pending = profiles.iter().map(|p| p.id.clone()).collect();
+                        // Mulai dari profil yang sudah terbuka dulu
+                        for id in active_order.clone() {
+                            queue_pending.retain(|x| x != &id);
+                            if let Some(inst) = instances.get_mut(&id) {
+                                if !inst.is_farming {
+                                    inst.is_farming = true;
+                                    inst.active_tab = "pr".to_string();
+                                    inst.stop_reason = None;
+                                    let dl = profiles.iter().find(|p| p.id == id).map(|p| p.daily_limit).unwrap_or(100);
+                                    let _ = inst.pr_webview.evaluate_script(&format!(
+                                        "window.__multiprStopped=false;window.__multiprDailyLimit={};sessionStorage.setItem('multipr_daily_limit','{}');sessionStorage.setItem('multipr_target_platform','ig');if(window.location.pathname.includes('/tasks')){{window.__multiprGasFarm&&window.__multiprGasFarm();}}else{{sessionStorage.setItem('multipr_gas_farm','1');window.location.href='https://pr.social/tasks';}}",
+                                        dl, dl
+                                    ));
+                                }
+                            }
+                        }
+                        // Isi slot kosong sampai MAX_ACTIVE_WINDOWS
+                        while active_order.len() < MAX_ACTIVE_WINDOWS && !queue_pending.is_empty() {
+                            let next_id = queue_pending.remove(0);
+                            if let Some(prof) = profiles.iter().find(|p| p.id == next_id) {
+                                if lightwarp::verify_profile_tunnel(&prof.proxy_type, &prof.proxy_host, &prof.proxy_port, &warp_status).is_ok() {
+                                    if let Ok(mut inst) = spawn_account_webview(&window, prof, &proxy, &warp_status) {
+                                        inst.is_farming = true;
+                                        let dl = prof.daily_limit;
+                                        let _ = inst.pr_webview.evaluate_script(&format!(
+                                            "sessionStorage.setItem('multipr_daily_limit','{}');sessionStorage.setItem('multipr_target_platform','ig');sessionStorage.setItem('multipr_gas_farm','1');window.location.href='https://pr.social/tasks';",
+                                            dl
+                                        ));
+                                        instances.insert(next_id.clone(), inst);
+                                        active_order.push(next_id.clone());
+                                        focused_id = Some(next_id);
+                                    }
+                                }
+                            }
+                        }
+                        last_error = Some(format!("Antrean Gas Semua aktif ({} berjalan, {} menunggu).", active_order.len(), queue_pending.len()));
+                        relayout_webviews(&window, &carousel_bar, &instances, &active_order, &layout_mode, focused_id.as_deref());
+                        push_state_full(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref(), queue_running, queue_pending.len());
+                    }
+                    "stop_all" => {
+                        queue_running = false;
+                        queue_pending.clear();
+                        for inst in instances.values_mut() {
+                            if inst.is_farming {
+                                inst.is_farming = false;
+                                inst.pending_ig_follow = false;
+                                inst.pending_ig_like = false;
+                                inst.pending_ig_warmup = false;
+                                inst.stop_reason = Some("Dihentikan serentak oleh user.".to_string());
+                                let _ = inst.pr_webview.evaluate_script("window.__multiprStopFarm && window.__multiprStopFarm();");
+                                if let Some(ig_wv) = &inst.ig_webview {
+                                    let _ = ig_wv.evaluate_script(
+                                        "window.__multiprStopped = true; window.__multiprFollowing = false; window.__multiprLiking = false; window.__multiprWarmingUp = false;",
+                                    );
+                                }
+                            }
+                        }
+                        push_state_full(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref(), queue_running, queue_pending.len());
+                    }
+                    "import_proxies" => {
+                        if let Some(raw) = msg.proxies_text {
+                            let lines: Vec<&str> = raw.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+                            let mut applied = 0usize;
+                            for (idx, line) in lines.iter().enumerate() {
+                                if idx >= profiles.len() {
+                                    break;
+                                }
+                                let parts: Vec<&str> = line.split(':').collect();
+                                if parts.len() >= 2 {
+                                    profiles[idx].proxy_type = "http".to_string();
+                                    profiles[idx].proxy_host = parts[0].to_string();
+                                    profiles[idx].proxy_port = parts[1].to_string();
+                                    if parts.len() >= 4 {
+                                        profiles[idx].proxy_user = parts[2].to_string();
+                                        profiles[idx].proxy_pass = parts[3].to_string();
+                                    }
+                                    applied += 1;
+                                }
+                            }
+                            save_profiles(&profiles);
+                            last_error = Some(format!("Berhasil import {} proxy ke profil.", applied));
+                            push_state_full(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref(), queue_running, queue_pending.len());
                         }
                     }
                     "navigate_url" => {
@@ -716,7 +1050,21 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::IgPageLoaded(id)) => {
                 if let Some(inst) = instances.get_mut(&id) {
-                    if inst.pending_ig_follow {
+                    if inst.pending_ig_warmup {
+                        inst.pending_ig_warmup = false;
+                        if let Some(ig_wv) = &inst.ig_webview {
+                            let _ = ig_wv.evaluate_script(
+                                "window.__multiprWarmupIg && window.__multiprWarmupIg();",
+                            );
+                        }
+                    } else if inst.pending_ig_like {
+                        inst.pending_ig_like = false;
+                        if let Some(ig_wv) = &inst.ig_webview {
+                            let _ = ig_wv.evaluate_script(
+                                "window.__multiprLikeIg && window.__multiprLikeIg();",
+                            );
+                        }
+                    } else if inst.pending_ig_follow {
                         inst.pending_ig_follow = false;
                         if let Some(ig_wv) = &inst.ig_webview {
                             let _ = ig_wv.evaluate_script(
@@ -755,7 +1103,7 @@ fn main() -> wry::Result<()> {
                         focused_id = active_order.last().cloned();
                     }
                     relayout_webviews(
-                        &window,
+                        &window, &carousel_bar,
                         &instances,
                         &active_order,
                         &layout_mode,
@@ -763,7 +1111,7 @@ fn main() -> wry::Result<()> {
                     );
                     last_error = Some(closed_reasons.join(" | "));
                 }
-                push_state(&sidebar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
+                push_state(&sidebar, &carousel_bar, &profiles, &active_order, &instances, &layout_mode, focused_id.as_deref(), &warp_status, last_error.as_deref());
             }
             _ => {}
         }
@@ -886,8 +1234,8 @@ fn spawn_child_webview(
         builder = builder.with_ipc_handler(move |req| {
             if let Ok(msg) = serde_json::from_str::<IpcMessage>(req.body()) {
                 match msg.action.as_str() {
-                    "pr_follow_ig" | "ig_follow_confirmed" | "cdp_click" | "farming_stopped"
-                    | "sync_daily_count" => {
+                    "pr_follow_ig" | "pr_like_ig" | "ig_follow_confirmed" | "ig_like_confirmed"
+                    | "cdp_click" | "farming_stopped" | "sync_daily_count" => {
                         let _ = proxy.send_event(UserEvent::Ipc(msg));
                     }
                     _ => {}
@@ -983,7 +1331,10 @@ fn spawn_account_webview(
         x_webview: None,
         active_tab: "pr".to_string(),
         pending_ig_follow: false,
+        pending_ig_like: false,
+        pending_ig_warmup: false,
         is_farming: false,
+        stop_reason: None,
         init_script,
         user_agent: prof.user_agent.clone(),
         timezone: resolved_tz,
@@ -1027,19 +1378,82 @@ fn apply_instance_bounds(inst: &AccountInstance, visible: bool, rect: Rect) {
 
 fn relayout_webviews(
     window: &tao::window::Window,
+    carousel_bar: &WebView,
     instances: &HashMap<String, AccountInstance>,
     active_order: &[String],
     layout_mode: &str,
     focused_id: Option<&str>,
 ) {
-    if active_order.is_empty() {
-        return;
-    }
-
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
     let area_x = SIDEBAR_WIDTH;
     let area_w = (size.width - SIDEBAR_WIDTH).max(200.0);
     let area_h = size.height.max(200.0);
+
+    let show_carousel = layout_mode == "carousel" && !active_order.is_empty();
+    let _ = carousel_bar.set_visible(show_carousel);
+    if show_carousel {
+        let _ = carousel_bar.set_bounds(Rect {
+            position: WryPos::new(area_x, 0.0).into(),
+            size: WrySize::new(area_w, CAROUSEL_BAR_HEIGHT).into(),
+        });
+    }
+
+    if active_order.is_empty() {
+        return;
+    }
+
+    if layout_mode == "carousel" {
+        let target_id = focused_id.or_else(|| active_order.last().map(|s| s.as_str()));
+        let active_idx = target_id
+            .and_then(|tid| active_order.iter().position(|id| id == tid))
+            .unwrap_or(active_order.len().saturating_sub(1));
+
+        let top_y = CAROUSEL_BAR_HEIGHT + 12.0;
+        let card_h = (area_h - top_y - 14.0).max(220.0);
+        let has_prev = active_idx > 0;
+        let has_next = active_idx + 1 < active_order.len();
+        let peek_w = if active_order.len() > 1 { 56.0 } else { 0.0 };
+        let gap = 14.0;
+        let left_margin = if has_prev { peek_w + gap } else { 14.0 };
+        let right_margin = if has_next { peek_w + gap } else { 14.0 };
+        let center_w = (area_w - left_margin - right_margin).max(320.0);
+        let center_x = area_x + left_margin;
+
+        for (idx, id) in active_order.iter().enumerate() {
+            if let Some(inst) = instances.get(id) {
+                if idx == active_idx {
+                    let rect = Rect {
+                        position: WryPos::new(center_x, top_y).into(),
+                        size: WrySize::new(center_w, card_h).into(),
+                    };
+                    apply_instance_bounds(inst, true, rect);
+                } else if has_prev && idx + 1 == active_idx {
+                    // Kartu sebelumnya mengintip di sisi kiri (efek carousel bertumpuk)
+                    let peek_h = (card_h - 32.0).max(180.0);
+                    let rect = Rect {
+                        position: WryPos::new(area_x + 8.0, top_y + 16.0).into(),
+                        size: WrySize::new(peek_w - 8.0, peek_h).into(),
+                    };
+                    apply_instance_bounds(inst, true, rect);
+                } else if has_next && idx == active_idx + 1 {
+                    // Kartu berikutnya mengintip di sisi kanan (efek carousel bertumpuk)
+                    let peek_h = (card_h - 32.0).max(180.0);
+                    let rect = Rect {
+                        position: WryPos::new(center_x + center_w + gap, top_y + 16.0).into(),
+                        size: WrySize::new(peek_w - 8.0, peek_h).into(),
+                    };
+                    apply_instance_bounds(inst, true, rect);
+                } else {
+                    let rect = Rect {
+                        position: WryPos::new(center_x, top_y).into(),
+                        size: WrySize::new(center_w, card_h).into(),
+                    };
+                    apply_instance_bounds(inst, false, rect);
+                }
+            }
+        }
+        return;
+    }
 
     if layout_mode == "tab" {
         let target_id = focused_id.or_else(|| active_order.last().map(|s| s.as_str()));
@@ -1056,25 +1470,110 @@ fn relayout_webviews(
         return;
     }
 
-    // Grid layout for 1..=5 windows
+    // Split2: 2 kolom vertikal (cocok 2-4 akun)
+    if layout_mode == "split2" {
+        let gap = 2.0;
+        let count = active_order.len();
+        let col_w = (area_w - gap) / 2.0;
+        
+        for (idx, id) in active_order.iter().enumerate() {
+            if let Some(inst) = instances.get(id) {
+                let col = idx % 2;
+                let row = idx / 2;
+                let rows_total = (count + 1) / 2;
+                let cell_h = area_h / (rows_total as f64);
+                let x = area_x + (col as f64) * (col_w + gap);
+                let y = (row as f64) * cell_h;
+                let rect = Rect {
+                    position: WryPos::new(x, y).into(),
+                    size: WrySize::new(col_w, cell_h).into(),
+                };
+                apply_instance_bounds(inst, true, rect);
+            }
+        }
+        return;
+    }
+
+    // Split3: 3 kolom vertikal (cocok 3-6 akun)
+    if layout_mode == "split3" {
+        let gap = 2.0;
+        let count = active_order.len();
+        let col_w = (area_w - 2.0 * gap) / 3.0;
+        
+        for (idx, id) in active_order.iter().enumerate() {
+            if let Some(inst) = instances.get(id) {
+                let col = idx % 3;
+                let row = idx / 3;
+                let rows_total = (count + 2) / 3;
+                let cell_h = area_h / (rows_total as f64);
+                let x = area_x + (col as f64) * (col_w + gap);
+                let y = (row as f64) * cell_h;
+                let rect = Rect {
+                    position: WryPos::new(x, y).into(),
+                    size: WrySize::new(col_w, cell_h).into(),
+                };
+                apply_instance_bounds(inst, true, rect);
+            }
+        }
+        return;
+    }
+
+    // Split4: 4 kolom vertikal (cocok 4 akun sejajar)
+    if layout_mode == "split4" {
+        let gap = 2.0;
+        let count = active_order.len();
+        let col_w = (area_w - 3.0 * gap) / 4.0;
+
+        for (idx, id) in active_order.iter().enumerate() {
+            if let Some(inst) = instances.get(id) {
+                let col = idx % 4;
+                let row = idx / 4;
+                let rows_total = (count + 3) / 4;
+                let cell_h = area_h / (rows_total as f64);
+                let x = area_x + (col as f64) * (col_w + gap);
+                let y = (row as f64) * cell_h;
+                let rect = Rect {
+                    position: WryPos::new(x, y).into(),
+                    size: WrySize::new(col_w, cell_h).into(),
+                };
+                apply_instance_bounds(inst, true, rect);
+            }
+        }
+        return;
+    }
+
+    // Grid layout auto: seimbang & responsif tanpa ruang hitam kosong
+    // (1 akun = 1x1, 2 akun = 2x1, 3 akun = 3x1, 4 akun = 2x2, 5-6 akun = 3x2, 7+ = 3x3)
     let count = active_order.len();
-    let cols = if count == 1 {
-        1
-    } else if count <= 4 {
-        2
+    let gap = 6.0;
+    let pad = 6.0;
+    let inner_w = (area_w - pad * 2.0).max(100.0);
+    let inner_h = (area_h - pad * 2.0).max(100.0);
+    let (cols, rows) = if count == 1 {
+        (1, 1)
+    } else if count == 2 {
+        (2, 1)
+    } else if count == 3 {
+        (3, 1)
+    } else if count == 4 {
+        (2, 2)
+    } else if count <= 6 {
+        (3, 2)
     } else {
-        3
+        (3, 3)
     };
-    let rows = (count + cols - 1) / cols;
-    let cell_w = area_w / (cols as f64);
-    let cell_h = area_h / (rows as f64);
+
+    let total_gap_w = (cols - 1) as f64 * gap;
+    let total_gap_h = (rows - 1) as f64 * gap;
+    let cell_w = (inner_w - total_gap_w) / (cols as f64);
+    let cell_h = (inner_h - total_gap_h) / (rows as f64);
 
     for (idx, id) in active_order.iter().enumerate() {
         if let Some(inst) = instances.get(id) {
             let col = idx % cols;
             let row = idx / cols;
-            let x = area_x + (col as f64) * cell_w;
-            let y = (row as f64) * cell_h;
+            let x = area_x + pad + (col as f64) * (cell_w + gap);
+            let y = pad + (row as f64) * (cell_h + gap);
             let rect = Rect {
                 position: WryPos::new(x, y).into(),
                 size: WrySize::new(cell_w, cell_h).into(),
@@ -1086,6 +1585,7 @@ fn relayout_webviews(
 
 fn push_state(
     sidebar: &WebView,
+    carousel_bar: &WebView,
     profiles: &[Profile],
     active_order: &[String],
     instances: &HashMap<String, AccountInstance>,
@@ -1094,31 +1594,45 @@ fn push_state(
     warp: &WarpStatus,
     last_error: Option<&str>,
 ) {
+    push_state_full(sidebar, carousel_bar, profiles, active_order, instances, layout_mode, focused_id, warp, last_error, false, 0);
+}
+
+fn push_state_full(
+    sidebar: &WebView,
+    carousel_bar: &WebView,
+    profiles: &[Profile],
+    active_order: &[String],
+    instances: &HashMap<String, AccountInstance>,
+    layout_mode: &str,
+    focused_id: Option<&str>,
+    warp: &WarpStatus,
+    last_error: Option<&str>,
+    queue_running: bool,
+    queue_remaining: usize,
+) {
     let farming_ids: Vec<String> = instances
         .iter()
         .filter(|(_, inst)| inst.is_farming)
         .map(|(id, _)| id.clone())
         .collect();
+    let stop_reasons: HashMap<String, String> = instances
+        .iter()
+        .filter_map(|(id, inst)| inst.stop_reason.as_ref().map(|r| (id.clone(), r.clone())))
+        .collect();
     let active_tabs: HashMap<String, String> = instances
         .iter()
         .map(|(id, inst)| (id.clone(), inst.active_tab.clone()))
         .collect();
-    let daily_counts: HashMap<String, (u32, u32)> = {
+    let daily_counts: HashMap<String, (u32, u32, u32)> = {
         let path = profile::data_root().join("daily_follows.json");
-        let today = format!(
-            "{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() / 86400)
-                .unwrap_or(0)
-        );
+        let today = local_date_key();
         std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str::<HashMap<String, DailyCounts>>(&s).ok())
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, dc)| dc.date == today)
-            .map(|(id, dc)| (id, (dc.ig, dc.x)))
+            .map(|(id, dc)| (id, (dc.ig, dc.ig_like, dc.x)))
             .collect()
     };
     let state = UiState {
@@ -1131,9 +1645,47 @@ fn push_state(
         focused_id,
         warp,
         last_error,
+        stop_reasons,
+        queue_running,
+        queue_remaining,
     };
     if let Ok(json) = serde_json::to_string(&state) {
         let js = format!("window.renderState && window.renderState({});", json);
         let _ = sidebar.evaluate_script(&js);
+    }
+
+    #[derive(Serialize)]
+    struct CarouselItem<'a> {
+        id: &'a str,
+        name: &'a str,
+        tab: &'a str,
+        farming: bool,
+    }
+    #[derive(Serialize)]
+    struct CarouselState<'a> {
+        items: Vec<CarouselItem<'a>>,
+        #[serde(rename = "focusedId")]
+        focused_id: Option<&'a str>,
+    }
+    let carousel_items: Vec<CarouselItem> = active_order
+        .iter()
+        .filter_map(|id| {
+            let prof = profiles.iter().find(|p| &p.id == id)?;
+            let inst = instances.get(id)?;
+            Some(CarouselItem {
+                id: id.as_str(),
+                name: prof.name.as_str(),
+                tab: inst.active_tab.as_str(),
+                farming: inst.is_farming,
+            })
+        })
+        .collect();
+    let c_state = CarouselState {
+        items: carousel_items,
+        focused_id,
+    };
+    if let Ok(c_json) = serde_json::to_string(&c_state) {
+        let c_js = format!("window.renderCarousel && window.renderCarousel({});", c_json);
+        let _ = carousel_bar.evaluate_script(&c_js);
     }
 }

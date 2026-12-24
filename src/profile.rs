@@ -17,6 +17,18 @@ pub struct Profile {
     pub timezone: String,
     #[serde(default)]
     pub locale: String,
+    #[serde(default = "default_daily_limit")]
+    pub daily_limit: u32,
+    #[serde(default = "default_daily_like_limit")]
+    pub daily_like_limit: u32,
+}
+
+pub fn default_daily_limit() -> u32 {
+    100
+}
+
+pub fn default_daily_like_limit() -> u32 {
+    100
 }
 
 impl Profile {
@@ -81,6 +93,8 @@ pub fn load_profiles() -> Vec<Profile> {
                 start_url: "https://pr.social/login".to_string(),
                 timezone: String::new(),
                 locale: String::new(),
+                daily_limit: 100,
+                daily_like_limit: 100,
             },
             Profile {
                 id: "akun_2".to_string(),
@@ -94,6 +108,8 @@ pub fn load_profiles() -> Vec<Profile> {
                 start_url: "https://pr.social/login".to_string(),
                 timezone: String::new(),
                 locale: String::new(),
+                daily_limit: 100,
+                daily_like_limit: 100,
             },
         ];
         save_profiles(&defaults);

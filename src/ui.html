@@ -348,6 +348,18 @@
     flex-direction: column;
     gap: 6px;
   }
+  .summary-strip {
+    display: flex;
+    gap: 4px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 10px;
+    color: var(--muted);
+    justify-content: space-between;
+  }
+  .summary-strip b { color: var(--text); }
   .empty {
     text-align: center;
     color: var(--muted);
@@ -374,8 +386,23 @@
 
     <div class="controls">
       <button class="btn-primary btn-sm" style="flex:1" onclick="openForm()">+ Akun</button>
+      <button id="btnGasAll" class="btn-green btn-sm" onclick="toggleGasAll()" title="Jalankan antrean semua akun otomatis">▶ Gas Semua</button>
+      <button class="btn-ghost btn-sm" onclick="openImportProxy()" title="Import Proxy Massal">Proxy</button>
+    </div>
+
+    <div class="controls">
       <button id="btnTab" class="btn-ghost btn-sm active" onclick="setLayout('tab')">Fokus</button>
-      <button id="btnGrid" class="btn-ghost btn-sm" onclick="setLayout('grid')">Grid</button>
+      <button id="btnCarousel" class="btn-ghost btn-sm" onclick="setLayout('carousel')">Slide</button>
+      <button id="btnSplit2" class="btn-ghost btn-sm" onclick="setLayout('split2')">2 Kol</button>
+      <button id="btnSplit3" class="btn-ghost btn-sm" onclick="setLayout('split3')">3 Kol</button>
+      <button id="btnSplit4" class="btn-ghost btn-sm" onclick="setLayout('split4')">4 Kol</button>
+      <button id="btnGrid" class="btn-ghost btn-sm" onclick="setLayout('grid')">Auto</button>
+    </div>
+
+    <div class="summary-strip" id="summaryStrip">
+      <span>Total Follow: <b id="sumFollows">0</b></span>
+      <span>Selesai: <b id="sumDone">0</b></span>
+      <span id="sumQueue" style="color:#86efac;"></span>
     </div>
 
     <div class="url-row">
@@ -398,7 +425,7 @@
       <h3 id="formTitle">Tambah Profil Akun</h3>
       <div class="field">
         <label>Nama Akun</label>
-        <input id="fName" placeholder="Contoh: Akun IG 1" />
+        <input id="fName" placeholder="Contoh: Bot 1" />
       </div>
       <div class="field">
         <label>Tipe Proxy</label>
@@ -454,6 +481,16 @@
           </div>
           <div class="row2">
             <div class="field">
+              <label>Target Follow IG</label>
+              <input id="fDailyLimit" type="number" min="1" max="500" value="100" />
+            </div>
+            <div class="field">
+              <label>Target Like IG</label>
+              <input id="fDailyLikeLimit" type="number" min="1" max="500" value="100" />
+            </div>
+          </div>
+          <div class="row2">
+            <div class="field">
               <label>Timezone</label>
               <select id="fTimezone">
                 <option value="">Otomatis</option>
@@ -477,6 +514,20 @@
       <div class="row2" style="margin-top:4px;">
         <button class="btn-ghost" onclick="closeForm()">Batal</button>
         <button class="btn-primary" onclick="saveProfile()">Simpan</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="proxyModal" class="modal" onclick="if(event.target===this) closeImportProxy()">
+    <div class="modal-box">
+      <h3>Import Proxy Massal</h3>
+      <div class="field">
+        <label>Tempel daftar proxy (1 baris per akun, format host:port atau host:port:user:pass)</label>
+        <textarea id="fProxiesText" rows="6" style="background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:6px;font-family:monospace;font-size:11px;resize:vertical;" placeholder="123.45.67.89:8080:user:pass&#10;98.76.54.32:3128"></textarea>
+      </div>
+      <div class="row2">
+        <button class="btn-ghost" onclick="closeImportProxy()">Batal</button>
+        <button class="btn-primary" onclick="submitImportProxy()">Terapkan</button>
       </div>
     </div>
   </div>
@@ -555,6 +606,10 @@
     badge.className = 'pill' + (activeCount > 0 ? ' active' : '');
 
     document.getElementById('btnTab').className = 'btn-ghost btn-sm' + (state.layoutMode === 'tab' ? ' active' : '');
+    document.getElementById('btnCarousel').className = 'btn-ghost btn-sm' + (state.layoutMode === 'carousel' ? ' active' : '');
+    document.getElementById('btnSplit2').className = 'btn-ghost btn-sm' + (state.layoutMode === 'split2' ? ' active' : '');
+    document.getElementById('btnSplit3').className = 'btn-ghost btn-sm' + (state.layoutMode === 'split3' ? ' active' : '');
+    document.getElementById('btnSplit4').className = 'btn-ghost btn-sm' + (state.layoutMode === 'split4' ? ' active' : '');
     document.getElementById('btnGrid').className = 'btn-ghost btn-sm' + (state.layoutMode === 'grid' ? ' active' : '');
 
     const w = state.warp || {};
@@ -602,6 +657,32 @@
     const farmingSet = new Set(state.farmingIds || []);
     const counts = state.dailyCounts || {};
     const tabs = state.activeTabs || {};
+    const stopReasons = state.stopReasons || {};
+
+    let totalFollows = 0;
+    let totalLikes = 0;
+    let doneCount = 0;
+    (state.profiles || []).forEach(pr => {
+      const d = counts[pr.id] || [0, 0, 0];
+      const vFol = Array.isArray(d) ? (d[0] || 0) : (d.ig || 0);
+      const vLike = Array.isArray(d) ? (d[1] || 0) : (d.ig_like || 0);
+      totalFollows += vFol;
+      totalLikes += vLike;
+      if (vFol >= (pr.daily_limit || 100) && vLike >= (pr.daily_like_limit || 100)) doneCount++;
+    });
+    document.getElementById('sumFollows').textContent = `${totalFollows}/${totalLikes}`;
+    document.getElementById('sumDone').textContent = `${doneCount}/${(state.profiles || []).length}`;
+    const qBtn = document.getElementById('btnGasAll');
+    const qInfo = document.getElementById('sumQueue');
+    if (state.queueRunning) {
+      qBtn.textContent = '⏹ Stop Semua';
+      qBtn.className = 'btn-danger btn-sm';
+      qInfo.textContent = `Antrean: ${state.queueRemaining || 0}`;
+    } else {
+      qBtn.textContent = '▶ Gas Semua';
+      qBtn.className = 'btn-green btn-sm';
+      qInfo.textContent = '';
+    }
 
     list.innerHTML = '';
     state.profiles.forEach(p => {
@@ -609,11 +690,14 @@
       const isFocused = state.focusedId === p.id;
       const isFarming = farmingSet.has(p.id);
       const tab = tabs[p.id] || 'pr';
-      const dc = counts[p.id] || [0, 0];
+      const dc = counts[p.id] || [0, 0, 0];
+      const stopReason = stopReasons[p.id] || '';
+      const limitVal = p.daily_limit || 100;
+      const likeLimitVal = p.daily_like_limit || 100;
       const igVal = Array.isArray(dc) ? (dc[0] || 0) : (dc.ig || 0);
-      const xVal = Array.isArray(dc) ? (dc[1] || 0) : (dc.x || 0);
-      const igPct = Math.min(100, Math.round((igVal / 50) * 100));
-      const xPct = Math.min(100, Math.round((xVal / 50) * 100));
+      const igLikeVal = Array.isArray(dc) ? (dc[1] || 0) : (dc.ig_like || 0);
+      const igPct = Math.min(100, Math.round((igVal / limitVal) * 100));
+      const igLikePct = Math.min(100, Math.round((igLikeVal / likeLimitVal) * 100));
 
       const slot = findSlotForProfile(p);
       let ipLabel = 'Direct (WiFi Asli)';
@@ -660,12 +744,10 @@
 
         <div class="prog-row">
           <div class="prog-item">
-            <div class="prog-label"><span>IG</span><span>${igVal}/50</span></div>
+            <div class="prog-label"><span>Follow IG</span><span>${igVal}/${limitVal}</span></div>
             <div class="prog-track"><div class="prog-fill ig" style="width:${igPct}%"></div></div>
-          </div>
-          <div class="prog-item">
-            <div class="prog-label"><span>X</span><span>${xVal}/50</span></div>
-            <div class="prog-track"><div class="prog-fill x" style="width:${xPct}%"></div></div>
+            <div class="prog-label" style="margin-top:4px;"><span>Like IG</span><span>${igLikeVal}/${likeLimitVal}</span></div>
+            <div class="prog-track"><div class="prog-fill ig" style="width:${igLikePct}%;background:linear-gradient(90deg,#f59e0b,#ef4444);"></div></div>
           </div>
         </div>
 
@@ -679,18 +761,20 @@
           <div class="act-row">
             ${isFarming
               ? `<button class="btn-danger btn-sm" style="flex:1" onclick="post('stop_farm',{id:'${p.id}'})">⏹ Stop</button>`
-              : `<button class="btn-green btn-sm" style="flex:1" onclick="post('gas_farm',{id:'${p.id}',platform:'ig'})">▶ Gas IG</button>
-                 <button class="btn-primary btn-sm" style="flex:1" onclick="post('gas_farm',{id:'${p.id}',platform:'x'})">▶ Gas X</button>`
+              : `<button class="btn-green btn-sm" style="flex:1" onclick="post('gas_farm',{id:'${p.id}',platform:'ig_follow'})">▶ Gas Follow</button>
+                 <button class="btn-primary btn-sm" style="flex:1;background:linear-gradient(135deg,#f59e0b,#ef4444);border-color:transparent;" onclick="post('gas_farm',{id:'${p.id}',platform:'ig_like'})">♥ Gas Like</button>`
             }
             <div class="menu-wrap">
               <button class="btn-ghost btn-sm" onclick="toggleMenu('${p.id}', event)">⋯</button>
               <div class="menu-pop ${openMenuId===p.id?'open':''}" onclick="event.stopPropagation()">
+                <button onclick="openMenuId=null;post('warmup_ig',{id:'${p.id}'})">Warmup IG (Scroll/Like)</button>
                 <button onclick="openMenuId=null;post('focus_profile',{id:'${p.id}'})">Fokus Window</button>
                 <button onclick="openMenuId=null;openEditForm('${p.id}')">Edit Proxy / Akun</button>
                 <button class="danger" onclick="openMenuId=null;post('close_profile',{id:'${p.id}'})">Tutup Akun</button>
               </div>
             </div>
           </div>
+          ${(!isFarming && stopReason) ? `<div style="font-size:10px;color:#fca5a5;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);border-radius:5px;padding:4px 6px;line-height:1.3;">⏹ ${escapeHtml(stopReason)}</div>` : ''}
         ` : `
           <div class="act-row">
             <button class="btn-primary btn-sm" style="flex:1" onclick="post('open_profile',{id:'${p.id}'})">Buka</button>
@@ -704,6 +788,22 @@
   }
 
   function setLayout(mode) { post('set_layout', { layout: mode }); }
+  function toggleGasAll() {
+    if (appState.queueRunning) post('stop_all');
+    else post('gas_all');
+  }
+  function openImportProxy() {
+    document.getElementById('fProxiesText').value = '';
+    document.getElementById('proxyModal').classList.add('open');
+  }
+  function closeImportProxy() {
+    document.getElementById('proxyModal').classList.remove('open');
+  }
+  function submitImportProxy() {
+    const proxies_text = document.getElementById('fProxiesText').value;
+    if (proxies_text.trim()) post('import_proxies', { proxies_text });
+    closeImportProxy();
+  }
   function goUrl() {
     const url = document.getElementById('urlBar').value.trim();
     if (url) post('navigate_url', { url });
@@ -785,6 +885,8 @@
     document.getElementById('fUa').value = 'win';
     document.getElementById('fTimezone').value = '';
     document.getElementById('fLocale').value = '';
+    document.getElementById('fDailyLimit').value = '100';
+    document.getElementById('fDailyLikeLimit').value = '100';
     document.getElementById('fAutoProxy').checked = true;
     applyAutoProxy();
     toggleProxyFields();
@@ -814,6 +916,8 @@
       : ua.includes('Macintosh') ? 'mac' : 'win';
     document.getElementById('fTimezone').value = p.timezone || '';
     document.getElementById('fLocale').value = p.locale || '';
+    document.getElementById('fDailyLimit').value = String(p.daily_limit || 100);
+    document.getElementById('fDailyLikeLimit').value = String(p.daily_like_limit || 100);
     toggleProxyFields();
     renderQuickSlots();
     document.getElementById('formModal').classList.add('open');
@@ -836,13 +940,15 @@
     const ua_preset = document.getElementById('fUa').value;
     const timezone = document.getElementById('fTimezone').value;
     const locale = document.getElementById('fLocale').value;
+    const daily_limit = parseInt(document.getElementById('fDailyLimit').value, 10) || 100;
+    const daily_like_limit = parseInt(document.getElementById('fDailyLikeLimit').value, 10) || 100;
 
     const auto_proxy = document.getElementById('fAutoProxy').checked;
 
     if (editingProfileId) {
-      post('edit_profile', { id: editingProfileId, name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale });
+      post('edit_profile', { id: editingProfileId, name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale, daily_limit, daily_like_limit });
     } else {
-      post('add_profile', { name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale, auto_proxy });
+      post('add_profile', { name, start_url, proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass, ua_preset, timezone, locale, daily_limit, daily_like_limit, auto_proxy });
     }
     editingProfileId = null;
     closeForm();
